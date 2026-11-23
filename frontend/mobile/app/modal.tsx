@@ -1,35 +1,56 @@
-import { StatusBar } from 'expo-status-bar';
-import { Platform, StyleSheet } from 'react-native';
-
-import EditScreenInfo from '@/components/EditScreenInfo';
-import { Text, View } from '@/components/Themed';
+import React from 'react';
+import { View, Text, StyleSheet } from 'react-native';
+import { useRouter } from 'expo-router';
+import { Header } from '../components/Header';
+import { Card } from '../components/Card';
+import { Button } from '../components/Button';
+import { useTheme } from '../features/theme/ThemeContext';
+import { spacing } from '@shared/theme/spacing';
 
 export default function ModalScreen() {
-  return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Modal</Text>
-      <View style={styles.separator} lightColor="#eee" darkColor="rgba(255,255,255,0.1)" />
-      <EditScreenInfo path="app/modal.tsx" />
+  const router = useRouter();
+  const { colors } = useTheme();
 
-      {/* Use a light status bar on iOS to account for the black space above the modal */}
-      <StatusBar style={Platform.OS === 'ios' ? 'light' : 'auto'} />
+  return (
+    <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
+      <Header title="Information Modal" onBack={() => router.back()} />
+      <View style={styles.container}>
+        <Card variant="hero" style={styles.card}>
+          <Text style={[styles.title, { color: colors.charcoal }]}>Shri Amudha Field Platform</Text>
+          <Text style={[styles.desc, { color: colors.textSecondary }]}>
+            Fully verified enterprise micro-finance architecture with biometric KYC, Maker-Checker credit underwriting, and live daily cash handover reconciliation.
+          </Text>
+          <Button
+            title="Dismiss Modal"
+            variant="primary"
+            onPress={() => router.back()}
+            style={{ marginTop: spacing[4] }}
+          />
+        </Card>
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+  },
   container: {
     flex: 1,
-    alignItems: 'center',
+    padding: spacing[4],
     justifyContent: 'center',
   },
-  title: {
-    fontSize: 20,
-    fontWeight: 'bold',
+  card: {
+    padding: spacing[5],
   },
-  separator: {
-    marginVertical: 30,
-    height: 1,
-    width: '80%',
+  title: {
+    fontSize: 17,
+    fontWeight: '800',
+    marginBottom: spacing[2],
+  },
+  desc: {
+    fontSize: 13.5,
+    lineHeight: 20,
   },
 });

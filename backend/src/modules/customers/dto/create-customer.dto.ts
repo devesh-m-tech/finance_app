@@ -28,6 +28,24 @@ export class AddressDto {
   landmark?: string;
 }
 
+export class BankAccountDto {
+  @IsString()
+  @IsOptional()
+  accountNumber?: string;
+
+  @IsString()
+  @IsOptional()
+  ifsc?: string;
+
+  @IsString()
+  @IsOptional()
+  bankName?: string;
+
+  @IsString()
+  @IsOptional()
+  branch?: string;
+}
+
 export class GuarantorDto {
   @IsString()
   @IsNotEmpty()
@@ -50,6 +68,23 @@ export class GuarantorDto {
   @IsString()
   @IsOptional()
   aadhaarNumber?: string;
+
+  @IsString()
+  @IsOptional()
+  panNumber?: string;
+
+  @IsString()
+  @IsOptional()
+  voterId?: string;
+
+  @ValidateNested()
+  @Type(() => BankAccountDto)
+  @IsOptional()
+  bankAccount?: BankAccountDto;
+
+  @IsObject()
+  @IsOptional()
+  biometrics?: Record<string, any>;
 }
 
 export class CreateCustomerDto {
@@ -83,6 +118,71 @@ export class CreateCustomerDto {
   @IsOptional()
   @Matches(/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/, { message: 'Invalid PAN format' })
   panNumber?: string;
+
+  @IsString()
+  @IsOptional()
+  voterId?: string;
+
+  @IsOptional()
+  chequeNumbers?: string[];
+
+  @ValidateNested()
+  @Type(() => BankAccountDto)
+  @IsOptional()
+  bankAccount?: BankAccountDto;
+
+  @IsString()
+  @IsOptional()
+  assignedRouteId?: string;
+
+  @IsString()
+  @IsOptional()
+  assignedTo?: string;
+
+  @ValidateNested()
+  @Type(() => GuarantorDto)
+  @IsOptional()
+  guarantor?: GuarantorDto;
+
+  @IsObject()
+  @IsOptional()
+  customFields?: Record<string, any>;
+}
+
+export class UpdateCustomerDto {
+  @IsString()
+  @IsOptional()
+  fullName?: string;
+
+  @IsString()
+  @IsOptional()
+  @Matches(/^\d{10}$/, { message: 'Mobile must be 10 digits' })
+  mobile?: string;
+
+  @IsString()
+  @IsOptional()
+  dob?: string;
+
+  @IsEnum(['MALE', 'FEMALE', 'OTHER'])
+  @IsOptional()
+  gender?: string;
+
+  @ValidateNested()
+  @Type(() => AddressDto)
+  @IsOptional()
+  address?: AddressDto;
+
+  @IsString()
+  @IsOptional()
+  voterId?: string;
+
+  @IsOptional()
+  chequeNumbers?: string[];
+
+  @ValidateNested()
+  @Type(() => BankAccountDto)
+  @IsOptional()
+  bankAccount?: BankAccountDto;
 
   @IsString()
   @IsOptional()

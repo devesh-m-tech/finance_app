@@ -4,9 +4,8 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
-  TouchableOpacity,
   Animated,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Header } from '../components/Header';
@@ -16,75 +15,83 @@ import { Input } from '../components/Input';
 import { Badge } from '../components/Badge';
 import { CountUp } from '../components/CountUp';
 import { Skeleton } from '../components/Skeleton';
-import { colors } from '@shared/theme/colors';
+import { useTheme } from '../features/theme/ThemeContext';
 import { spacing, radii } from '@shared/theme/spacing';
 import { typography } from '@shared/theme/typography';
 import { motionTokens } from '@shared/motion/tokens';
 
 export default function DesignSystemScreen() {
   const router = useRouter();
+  const { colors, isDark } = useTheme();
 
   // Motion playground state
   const [motionBoxScale] = useState(new Animated.Value(1));
   const [countUpValue, setCountUpValue] = useState(12500000); // 1,25,000 INR
-  const [testInput, setTestInput] = useState('999988887777');
+  const [testInput, setTestInput] = useState('292832014034');
 
   const triggerSpring = (preset: 'gentle' | 'snappy' | 'bouncy') => {
     Animated.sequence([
       Animated.timing(motionBoxScale, {
-        toValue: 1.25,
+        toValue: 1.15,
         duration: motionTokens.duration.fast,
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
       }),
       Animated.spring(motionBoxScale, {
         toValue: 1,
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
         ...motionTokens.spring[preset],
       }),
     ]).start();
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
         title="Design System & Tokens"
-        subtitle="Yellow + White Premium Tokens & Motion"
+        subtitle={`Corporate Enterprise Banking (${isDark ? 'Dark Mode' : 'Light Mode'})`}
         onBack={() => router.back()}
       />
-      <ScrollView contentContainerStyle={styles.container}>
-        {/* Section 1: Brand Color Tokens */}
-        <Text style={styles.sectionTitle}>1. BRAND COLOR TOKENS</Text>
+      <ScrollView
+        contentContainerStyle={[styles.container, { paddingBottom: 96 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Section 1: Active Theme Swatches */}
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>1. ACTIVE THEME COLOR TOKENS</Text>
         <View style={styles.swatchGrid}>
           <View style={[styles.swatch, { backgroundColor: colors.primary }]}>
-            <Text style={styles.swatchText}>Primary #FFC107</Text>
+            <Text style={[styles.swatchTextDark, { color: colors.onPrimary }]}>primary {colors.primary}</Text>
           </View>
-          <View style={[styles.swatch, { backgroundColor: colors.primaryDark }]}>
-            <Text style={styles.swatchText}>Dark #E0A800</Text>
+          <View style={[styles.swatch, { backgroundColor: colors.primaryDeep }]}>
+            <Text style={[styles.swatchTextDark, { color: '#FFF' }]}>primary-deep {colors.primaryDeep}</Text>
           </View>
-          <View style={[styles.swatch, { backgroundColor: colors.primaryLight }]}>
-            <Text style={[styles.swatchText, { color: colors.textPrimary }]}>
-              Light #FFF3CD
+          <View style={[styles.swatch, { backgroundColor: colors.primarySoft, borderColor: colors.border }]}>
+            <Text style={[styles.swatchTextDark, { color: isDark ? colors.primary : colors.primaryText }]}>
+              primary-soft
             </Text>
           </View>
-          <View style={[styles.swatch, { backgroundColor: colors.primarySoftest }]}>
-            <Text style={[styles.swatchText, { color: colors.textPrimary }]}>
-              Softest #FFFBEA
-            </Text>
+          <View style={[styles.swatch, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <Text style={[styles.swatchTextDark, { color: colors.text }]}>surface {colors.surface}</Text>
+          </View>
+          <View style={[styles.swatch, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
+            <Text style={[styles.swatchTextDark, { color: colors.text }]}>elevated {colors.surfaceElevated}</Text>
+          </View>
+          <View style={[styles.swatch, { backgroundColor: colors.bg, borderColor: colors.border }]}>
+            <Text style={[styles.swatchTextDark, { color: colors.text }]}>bg {colors.bg}</Text>
           </View>
         </View>
 
         {/* Section 2: Motion Playground */}
-        <Text style={styles.sectionTitle}>2. MOTION PLAYGROUND</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>2. MOTION TOKENS</Text>
         <Card variant="hero">
-          <Text style={styles.cardHeader}>Physics-Based Spring Presets</Text>
+          <Text style={[styles.cardHeader, { color: colors.text }]}>Physics-Based Spring Presets</Text>
           <View style={styles.playgroundBoxContainer}>
             <Animated.View
               style={[
                 styles.playgroundBox,
-                { transform: [{ scale: motionBoxScale }] },
+                { backgroundColor: colors.primary, borderColor: colors.primaryDeep, transform: [{ scale: motionBoxScale }] },
               ]}
             >
-              <Text style={styles.boxText}>Dynamic Box</Text>
+              <Text style={[styles.boxText, { color: colors.onPrimary }]}>Interactive Box</Text>
             </Animated.View>
           </View>
           <View style={styles.buttonRow}>
@@ -93,29 +100,32 @@ export default function DesignSystemScreen() {
               size="sm"
               variant="secondary"
               onPress={() => triggerSpring('gentle')}
+              style={{ flex: 1 }}
             />
             <Button
               title="Snappy Spring"
               size="sm"
               variant="primary"
               onPress={() => triggerSpring('snappy')}
+              style={{ flex: 1 }}
             />
             <Button
               title="Bouncy Spring"
               size="sm"
               variant="outline"
               onPress={() => triggerSpring('bouncy')}
+              style={{ flex: 1 }}
             />
           </View>
         </Card>
 
-        {/* Section 3: Animated CountUp (Paise -> Rupees) */}
-        <Text style={styles.sectionTitle}>3. FINANCIAL COUNT-UP</Text>
+        {/* Section 3: Animated CountUp */}
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>3. FINANCIAL COUNT-UP (TABULAR NUMS)</Text>
         <Card>
-          <Text style={styles.label}>Integer Paise to Indian Rupee Animation:</Text>
+          <Text style={[styles.label, { color: colors.textSecondary }]}>Integer Paise to Indian Rupee Tabular Animation:</Text>
           <CountUp
             endPaise={countUpValue}
-            style={styles.countUpDisplay}
+            style={[styles.countUpDisplay, { color: colors.text }]}
           />
           <View style={styles.buttonRow}>
             <Button
@@ -123,79 +133,83 @@ export default function DesignSystemScreen() {
               size="sm"
               variant="secondary"
               onPress={() => setCountUpValue(5000000)}
+              style={{ flex: 1 }}
             />
             <Button
               title="₹1,25,000"
               size="sm"
               variant="secondary"
               onPress={() => setCountUpValue(12500000)}
+              style={{ flex: 1 }}
             />
             <Button
               title="₹5,80,000"
               size="sm"
               variant="secondary"
               onPress={() => setCountUpValue(58000000)}
+              style={{ flex: 1 }}
             />
           </View>
         </Card>
 
         {/* Section 4: Buttons System */}
-        <Text style={styles.sectionTitle}>4. BUTTON COMPONENTS (48px Touch Target)</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>4. STANDARDIZED BUTTONS (44PX+ TOUCH TARGET)</Text>
         <Button
-          title="Primary Yellow CTA (Dark Text)"
+          title="Primary Yellow CTA (Charcoal Text)"
           variant="primary"
           onPress={() => {}}
           style={{ marginBottom: spacing[2] }}
         />
         <Button
-          title="Secondary White with Border"
+          title="Secondary Surface with Neutral Border"
           variant="secondary"
           onPress={() => {}}
           style={{ marginBottom: spacing[2] }}
         />
         <Button
-          title="Destructive Red Outline"
+          title="Destructive Red Soft Fill"
           variant="destructive"
           onPress={() => {}}
           style={{ marginBottom: spacing[2] }}
         />
         <Button
-          title="Loading Spinner State"
+          title="Loading State Spinner"
           variant="primary"
           loading
           onPress={() => {}}
         />
 
         {/* Section 5: Cards & Collateral Tints */}
-        <Text style={styles.sectionTitle}>5. CARDS & COLLATERAL VARIANTS</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>5. CARDS & COLLATERAL VARIANTS</Text>
         <Card variant="default">
-          <Text style={styles.cardHeader}>Standard Application Card</Text>
-          <Text style={styles.cardBody}>
-            16px radius with #F1E6B8 subtle border and soft layered shadow.
+          <Text style={[styles.cardHeader, { color: colors.text }]}>Standard Application Card</Text>
+          <Text style={[styles.cardBody, { color: colors.textSecondary }]}>
+            14-18px radius with 1px border and soft depth.
           </Text>
         </Card>
 
         <Card variant="gold">
-          <Text style={styles.cardHeader}>Gold Loan Appraisal Card</Text>
-          <Text style={styles.cardBody}>
-            Subtle gold background tint (#FEF9E7) and gold border (#E6C65A).
+          <Text style={[styles.cardHeader, { color: colors.text }]}>Gold Loan Appraisal Card</Text>
+          <Text style={[styles.cardBody, { color: colors.textSecondary }]}>
+            Theme-tuned warm surface with gold accent border.
           </Text>
         </Card>
 
         <Card variant="silver">
-          <Text style={styles.cardHeader}>Silver Pawn Collateral Card</Text>
-          <Text style={styles.cardBody}>
-            Subtle metallic silver tint (#F3F4F6) with grey border (#D1D5DB).
+          <Text style={[styles.cardHeader, { color: colors.text }]}>Silver Pawn Collateral Card</Text>
+          <Text style={[styles.cardBody, { color: colors.textSecondary }]}>
+            Theme-tuned metallic silver elevated surface.
           </Text>
         </Card>
 
         {/* Section 6: CIBIL & Status Badges */}
-        <Text style={styles.sectionTitle}>6. BADGES & CIBIL SCORE INDICATORS</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>6. STATUS BADGES & CIBIL SCORE INDICATORS</Text>
         <View style={styles.badgeRow}>
           <Badge label="Active Loan" variant="success" />
           <Badge label="Pending Verification" variant="warning" />
-          <Badge label="Overdue" variant="danger" />
-          <Badge label="Closed" variant="neutral" />
+          <Badge label="Overdue Loan" variant="danger" />
+          <Badge label="Informational" variant="info" />
+          <Badge label="Archived" variant="neutral" />
         </View>
         <View style={[styles.badgeRow, { marginTop: spacing[2] }]}>
           <Badge label="" variant="cibil" cibilScore={780} />
@@ -204,38 +218,35 @@ export default function DesignSystemScreen() {
         </View>
 
         {/* Section 7: Form Inputs & Validation */}
-        <Text style={styles.sectionTitle}>7. FORM INPUTS & VERHOEFF VALIDATION</Text>
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>7. FORM INPUTS & VERHOEFF VALIDATION</Text>
         <Input
           label="Aadhaar Number (12 Digits)"
           value={testInput}
           onChangeText={setTestInput}
-          helperText="Verhoeff algorithm validated automatically"
+          helperText="Verhoeff algorithm validated automatically (AES-256)"
         />
 
         {/* Section 8: Skeletons */}
-        <Text style={styles.sectionTitle}>8. SKELETON SHIMMER</Text>
-        <Skeleton height={24} style={{ marginBottom: spacing[2] }} />
-        <Skeleton height={48} borderRadius={radii.md} />
+        <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>8. SKELETON SHIMMER PLACEHOLDERS</Text>
+        <Skeleton height={20} style={{ marginBottom: spacing[2] }} />
+        <Skeleton height={44} borderRadius={radii.sm} />
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: colors.background,
   },
   container: {
     padding: spacing[4],
-    paddingBottom: spacing[10],
   },
   sectionTitle: {
-    fontSize: typography.fontSize.sm,
+    fontSize: 12,
     fontWeight: '700',
-    color: colors.primaryDeep,
-    letterSpacing: 1,
-    marginTop: spacing[6],
+    letterSpacing: 0.6,
+    marginTop: spacing[5],
     marginBottom: spacing[2],
   },
   swatchGrid: {
@@ -246,63 +257,55 @@ const styles = StyleSheet.create({
   swatch: {
     flex: 1,
     minWidth: '45%',
-    height: 60,
+    height: 52,
     borderRadius: radii.sm,
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: colors.border,
   },
-  swatchText: {
-    fontSize: typography.fontSize.xs,
+  swatchTextDark: {
+    fontSize: 12,
     fontWeight: '700',
-    color: colors.textOnPrimary,
   },
   cardHeader: {
-    fontSize: typography.fontSize.base,
+    fontSize: 15,
     fontWeight: '700',
-    color: colors.textPrimary,
-    marginBottom: spacing[1],
+    marginBottom: 4,
   },
   cardBody: {
-    fontSize: typography.fontSize.sm,
-    color: colors.textSecondary,
+    fontSize: 13,
+    lineHeight: 18,
   },
   playgroundBoxContainer: {
     alignItems: 'center',
-    paddingVertical: spacing[4],
+    paddingVertical: spacing[3],
   },
   playgroundBox: {
-    width: 100,
-    height: 100,
-    backgroundColor: colors.primary,
-    borderRadius: radii.lg,
+    width: 90,
+    height: 90,
+    borderRadius: radii.md,
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 2,
-    borderColor: colors.primaryDark,
+    borderWidth: 1,
   },
   boxText: {
-    fontSize: typography.fontSize.xs,
+    fontSize: 12,
     fontWeight: '700',
-    color: colors.textOnPrimary,
   },
   buttonRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     gap: spacing[2],
     marginTop: spacing[2],
   },
   label: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textSecondary,
-    marginBottom: spacing[1],
+    fontSize: 12,
+    marginBottom: 4,
   },
   countUpDisplay: {
-    fontSize: typography.fontSize['3xl'],
-    fontWeight: '800',
-    color: colors.textPrimary,
-    marginVertical: spacing[2],
+    fontSize: 28,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    marginVertical: spacing[1],
   },
   badgeRow: {
     flexDirection: 'row',

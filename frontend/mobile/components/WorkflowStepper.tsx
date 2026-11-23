@@ -1,8 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import { colors } from '@shared/theme/colors';
+import { useTheme } from '../features/theme/ThemeContext';
 import { spacing, radii } from '@shared/theme/spacing';
-import { typography } from '@shared/theme/typography';
 
 export interface WorkflowStepperProps {
   states: string[];
@@ -13,6 +12,7 @@ export const WorkflowStepper: React.FC<WorkflowStepperProps> = ({
   states,
   currentState,
 }) => {
+  const { colors, isDark } = useTheme();
   const currentIndex = states.indexOf(currentState);
 
   return (
@@ -27,7 +27,8 @@ export const WorkflowStepper: React.FC<WorkflowStepperProps> = ({
                 <View
                   style={[
                     styles.connectorLine,
-                    idx <= currentIndex && styles.connectorLineActive,
+                    { backgroundColor: colors.border },
+                    idx <= currentIndex && { backgroundColor: colors.primary },
                   ]}
                 />
               )}
@@ -35,21 +36,34 @@ export const WorkflowStepper: React.FC<WorkflowStepperProps> = ({
                 <View
                   style={[
                     styles.circleNode,
-                    isDone && styles.circleDone,
-                    isCurrent && styles.circleCurrent,
+                    { backgroundColor: colors.surfaceElevated, borderColor: colors.border },
+                    isDone && {
+                      backgroundColor: isDark ? 'rgba(74, 222, 128, 0.15)' : colors.successSoft,
+                      borderColor: colors.success,
+                    },
+                    isCurrent && {
+                      backgroundColor: colors.primary,
+                      borderColor: colors.primaryDeep,
+                    },
                   ]}
                 >
                   <Text
                     style={[
                       styles.nodeText,
-                      (isDone || isCurrent) && styles.nodeTextActive,
+                      { color: colors.textSecondary },
+                      isDone && { color: colors.success },
+                      isCurrent && { color: colors.onPrimary },
                     ]}
                   >
                     {isDone ? '✓' : idx + 1}
                   </Text>
                 </View>
                 <Text
-                  style={[styles.stateLabel, isCurrent && styles.stateLabelActive]}
+                  style={[
+                    styles.stateLabel,
+                    { color: colors.textSecondary },
+                    isCurrent && { color: colors.text, fontWeight: '700' },
+                  ]}
                   numberOfLines={1}
                 >
                   {state.replace(/_/g, ' ')}
@@ -65,7 +79,7 @@ export const WorkflowStepper: React.FC<WorkflowStepperProps> = ({
 
 const styles = StyleSheet.create({
   container: {
-    paddingVertical: spacing[3],
+    paddingVertical: spacing[2],
     marginVertical: spacing[2],
   },
   track: {
@@ -75,49 +89,28 @@ const styles = StyleSheet.create({
   },
   nodeColumn: {
     alignItems: 'center',
-    width: 64,
+    width: 58,
   },
   connectorLine: {
     flex: 1,
-    height: 3,
-    backgroundColor: colors.border,
-    marginBottom: 16,
-  },
-  connectorLineActive: {
-    backgroundColor: colors.primaryDeep,
+    height: 2,
+    marginBottom: 14,
   },
   circleNode: {
-    width: 24,
-    height: 24,
+    width: 22,
+    height: 22,
     borderRadius: radii.full,
-    backgroundColor: colors.border,
+    borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 4,
   },
-  circleDone: {
-    backgroundColor: colors.primaryDeep,
-  },
-  circleCurrent: {
-    backgroundColor: colors.primary,
-    borderWidth: 2,
-    borderColor: colors.primaryDark,
-  },
   nodeText: {
     fontSize: 10,
     fontWeight: '700',
-    color: colors.textSecondary,
-  },
-  nodeTextActive: {
-    color: colors.textOnPrimary,
   },
   stateLabel: {
     fontSize: 9,
-    color: colors.textSecondary,
     textAlign: 'center',
-  },
-  stateLabelActive: {
-    fontWeight: '700',
-    color: colors.primaryDeep,
   },
 });

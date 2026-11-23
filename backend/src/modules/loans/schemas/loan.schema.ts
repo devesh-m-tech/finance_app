@@ -11,6 +11,10 @@ export enum LoanType {
   TWO_WHEELER = 'TWO_WHEELER',
   FOUR_WHEELER = 'FOUR_WHEELER',
   METAL = 'METAL',
+  SILVER = 'SILVER',
+  PERSONAL = 'PERSONAL',
+  BUSINESS = 'BUSINESS',
+  PROPERTY = 'PROPERTY',
 }
 
 export enum LoanStatus {
@@ -153,6 +157,60 @@ export class MetalCollateral {
   releaseDate?: Date;
 }
 
+@Schema({ _id: false })
+export class BusinessDetails {
+  @Prop({ required: true })
+  businessName: string;
+
+  @Prop({ required: true })
+  businessType: string;
+
+  @Prop({ default: '' })
+  gstin?: string;
+
+  @Prop({ default: 0 })
+  annualTurnoverPaise: number;
+
+  @Prop({ enum: ['OWNED', 'RENTED'], default: 'OWNED' })
+  premiseOwnership: string;
+
+  @Prop({ default: '' })
+  tradeLicenseNumber?: string;
+}
+
+@Schema({ _id: false })
+export class PropertyCollateral {
+  @Prop({ required: true, enum: ['RESIDENTIAL', 'COMMERCIAL', 'AGRICULTURAL', 'VACANT_PLOT'] })
+  propertyType: string;
+
+  @Prop({ required: true })
+  surveyNumber: string;
+
+  @Prop({ default: '' })
+  khataNumber?: string;
+
+  @Prop({ required: true })
+  propertyAddress: string;
+
+  @Prop({ required: true })
+  marketValuationPaise: number;
+
+  @Prop({ default: 'TITLE_DEED' })
+  deedType: string;
+
+  @Prop({ default: '' })
+  encumbranceCertificateNumber?: string;
+
+  @Prop({ default: 'SUB_REGISTRAR_COIMBATORE' })
+  registrationOffice?: string;
+
+  @Prop({ enum: ['PLEDGED', 'RELEASED'], default: 'PLEDGED' })
+  status: string;
+
+  @Prop({ default: null })
+  releaseDate?: Date;
+}
+
 @Schema({ timestamps: true, collection: 'loans' })
 export class Loan {
   @Prop({ required: true, unique: true, index: true })
@@ -230,6 +288,12 @@ export class Loan {
   @Prop({ type: MetalCollateral, default: null })
   metalCollateral?: MetalCollateral;
 
+  @Prop({ type: BusinessDetails, default: null })
+  businessDetails?: BusinessDetails;
+
+  @Prop({ type: PropertyCollateral, default: null })
+  propertyCollateral?: PropertyCollateral;
+
   @Prop({ type: Types.ObjectId, ref: 'User', required: true })
   createdBy: Types.ObjectId;
 
@@ -244,6 +308,21 @@ export class Loan {
 
   @Prop({ type: Types.ObjectId, ref: 'User', default: null })
   disbursedBy?: Types.ObjectId;
+
+  @Prop({ enum: ['FIXED_DAILY', 'PERCENTAGE_MONTHLY'], default: 'FIXED_DAILY' })
+  penaltyType: string;
+
+  @Prop({ default: 1000 })
+  penaltyValue: number;
+
+  @Prop({ default: 0 })
+  gracePeriodDays: number;
+
+  @Prop({ default: true })
+  noGst: boolean;
+
+  @Prop({ default: '' })
+  notes?: string;
 
   @Prop({ default: 1 })
   rev: number;

@@ -1,3 +1,4 @@
+import { INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { getModelToken } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -14,11 +15,14 @@ import { MasterData } from '../src/modules/masters/master-data.schema';
 import { MetalRate } from '../src/modules/masters/metal-rate.schema';
 import { Setting } from '../src/modules/settings/setting.schema';
 import { FeatureFlag } from '../src/modules/feature-flags/feature-flag.schema';
+import { Customer } from '../src/modules/customers/schemas/customer.schema';
+import { Loan, LoanStatus, LoanType } from '../src/modules/loans/schemas/loan.schema';
+import { Payment } from '../src/modules/payments/schemas/payment.schema';
 import { DEFAULT_ROLE_PERMISSIONS } from '../src/modules/permissions/catalog';
 
-async function seed() {
+export async function seedDatabase(existingApp?: INestApplicationContext) {
   console.log('🌱 Starting comprehensive database seed for Shri Amudha Small Finance...');
-  const app = await NestFactory.createApplicationContext(AppModule);
+  const app: INestApplicationContext = existingApp || (await NestFactory.createApplicationContext(AppModule));
 
   const roleModel = app.get<Model<Role>>(getModelToken(Role.name));
   const userModel = app.get<Model<User>>(getModelToken(User.name));
@@ -31,6 +35,9 @@ async function seed() {
   const rateModel = app.get<Model<MetalRate>>(getModelToken(MetalRate.name));
   const settingModel = app.get<Model<Setting>>(getModelToken(Setting.name));
   const flagModel = app.get<Model<FeatureFlag>>(getModelToken(FeatureFlag.name));
+  const customerModel = app.get<Model<Customer>>(getModelToken(Customer.name));
+  const loanModel = app.get<Model<Loan>>(getModelToken(Loan.name));
+  const paymentModel = app.get<Model<Payment>>(getModelToken(Payment.name));
 
   // 1. Roles
   console.log('1️⃣ Seeding Roles & Default Permission Matrix...');
@@ -488,12 +495,234 @@ async function seed() {
     await flagModel.findOneAndUpdate({ flagKey: ff.flagKey }, ff, { upsert: true });
   }
 
+  // 9. Seed Initial Customers and Active Loans
+  console.log('9️⃣ Seeding Initial Customers & Active Loan Accounts in MongoDB...');
+  const sales1User = await userModel.findOne({ username: 'sales1' });
+  const assignedAgentId = sales1User ? sales1User._id : adminUser._id;
+
+  const murugan = await customerModel.findOneAndUpdate(
+    { customerCode: 'CUST-00104' },
+    {
+      customerCode: 'CUST-00104',
+      fullName: 'M. Murugan',
+      mobile: '9842149120',
+      dob: '1985-05-12',
+      gender: 'MALE',
+      address: {
+        line1: '14A, Anna Nagar 2nd Street',
+        city: 'Coimbatore',
+        state: 'Tamil Nadu',
+        pincode: '641001',
+        landmark: 'Near Bus Stand',
+      },
+      maskedAadhaar: 'XXXX-XXXX-4912',
+      maskedPan: 'ABCDE1234F',
+      voterId: 'TN/24/182/049182',
+      chequeNumbers: ['CHQ-004128', 'CHQ-004129'],
+      bankAccount: {
+        accountNumber: '981200210004921',
+        ifsc: 'SBIN0001234',
+        bankName: 'State Bank of India',
+        branch: 'R.S. Puram, Coimbatore',
+      },
+      cibilScore: 740,
+      status: 'VERIFIED',
+      assignedRouteId: 'RT1',
+      assignedTo: assignedAgentId,
+      branchId: mainBranch._id,
+      createdBy: adminUser._id,
+      guarantor: {
+        fullName: 'P. Sundaram',
+        mobile: '9843391820',
+        relationship: 'BROTHER',
+        voterId: 'TN/24/182/099812',
+        address: {
+          line1: '14A, Anna Nagar 2nd Street',
+          city: 'Coimbatore',
+          state: 'Tamil Nadu',
+          pincode: '641001',
+        },
+      },
+      documents: [
+        { docType: 'PHOTO', title: 'Customer Passport Photo', fileKey: 'photo1', fileUrl: 'https://cdn.example.com/photo1.jpg', mimeType: 'image/jpeg', status: 'VERIFIED' },
+        { docType: 'AADHAAR_FRONT', title: 'Aadhaar Card Front', fileKey: 'adh1', fileUrl: 'https://cdn.example.com/adh1.jpg', mimeType: 'image/jpeg', status: 'VERIFIED' },
+      ],
+    },
+    { upsert: true, new: true }
+  );
+
+  const lakshmi = await customerModel.findOneAndUpdate(
+    { customerCode: 'CUST-00209' },
+    {
+      customerCode: 'CUST-00209',
+      fullName: 'P. Lakshmi',
+      mobile: '9843282190',
+      dob: '1990-08-20',
+      gender: 'FEMALE',
+      address: {
+        line1: 'Plot 28, Cross 4, RS Puram',
+        city: 'Coimbatore',
+        state: 'Tamil Nadu',
+        pincode: '641002',
+        landmark: 'Flower Market',
+      },
+      maskedAadhaar: 'XXXX-XXXX-8219',
+      maskedPan: 'XYZPK5678Q',
+      voterId: 'TN/24/182/082199',
+      chequeNumbers: ['CHQ-109281'],
+      bankAccount: {
+        accountNumber: '30491029381',
+        ifsc: 'IOBA0000412',
+        bankName: 'Indian Overseas Bank',
+        branch: 'Flower Market, Madurai',
+      },
+      cibilScore: 680,
+      status: 'VERIFIED',
+      assignedRouteId: 'RT1',
+      assignedTo: assignedAgentId,
+      branchId: mainBranch._id,
+      createdBy: adminUser._id,
+      guarantor: {
+        fullName: 'K. Muthu',
+        mobile: '9842199812',
+        relationship: 'SPOUSE',
+        voterId: 'TN/24/182/088192',
+        address: {
+          line1: 'Plot 28, Cross 4, RS Puram',
+          city: 'Coimbatore',
+          state: 'Tamil Nadu',
+          pincode: '641002',
+        },
+      },
+      documents: [
+        { docType: 'PHOTO', title: 'Customer Passport Photo', fileKey: 'photo2', fileUrl: 'https://cdn.example.com/photo2.jpg', mimeType: 'image/jpeg', status: 'VERIFIED' },
+      ],
+    },
+    { upsert: true, new: true }
+  );
+
+  const senthil = await customerModel.findOneAndUpdate(
+    { customerCode: 'CUST-00312' },
+    {
+      customerCode: 'CUST-00312',
+      fullName: 'K. Senthil Kumar',
+      mobile: '9843311045',
+      dob: '1982-11-14',
+      gender: 'MALE',
+      address: {
+        line1: '109, Big Bazaar Street, Singanallur',
+        city: 'Coimbatore',
+        state: 'Tamil Nadu',
+        pincode: '641005',
+      },
+      maskedAadhaar: 'XXXX-XXXX-1104',
+      voterId: 'TN/24/182/011045',
+      chequeNumbers: ['CHQ-778219'],
+      bankAccount: {
+        accountNumber: '54010200019284',
+        ifsc: 'CNRB0002910',
+        bankName: 'Canara Bank',
+        branch: 'Town Hall Branch',
+      },
+      cibilScore: 790,
+      status: 'VERIFIED',
+      assignedRouteId: 'RT2',
+      assignedTo: assignedAgentId,
+      branchId: mainBranch._id,
+      createdBy: adminUser._id,
+    },
+    { upsert: true, new: true }
+  );
+
+  // Seed Loans
+  await loanModel.findOneAndUpdate(
+    { loanCode: 'LN-202610-00104' },
+    {
+      loanCode: 'LN-202610-00104',
+      customerId: murugan._id,
+      loanType: LoanType.DAILY,
+      principalPaise: 2000000, // ₹20,000
+      totalInterestPaise: 240000,
+      totalPayablePaise: 2240000,
+      outstandingPrincipalPaise: 1610000,
+      outstandingInterestPaise: 240000,
+      installmentAmountPaise: 50000, // ₹500/day
+      interestRatePercent: 12,
+      tenure: 100,
+      tenureUnit: 'DAYS',
+      repaymentFrequency: 'DAILY',
+      calculationType: 'FLAT',
+      status: LoanStatus.ACTIVE,
+      assignedRouteId: 'RT1',
+      assignedTo: assignedAgentId,
+      branchId: mainBranch._id,
+      disbursementDate: new Date(Date.now() - 30 * 86400000),
+    },
+    { upsert: true }
+  );
+
+  await loanModel.findOneAndUpdate(
+    { loanCode: 'LN-202610-00209' },
+    {
+      loanCode: 'LN-202610-00209',
+      customerId: lakshmi._id,
+      loanType: LoanType.WEEKLY,
+      principalPaise: 10000000, // ₹1,00,000
+      totalInterestPaise: 2000000,
+      totalPayablePaise: 12000000,
+      outstandingPrincipalPaise: 4000000,
+      outstandingInterestPaise: 800000,
+      installmentAmountPaise: 120000, // ₹1,200/week
+      interestRatePercent: 20,
+      tenure: 100,
+      tenureUnit: 'WEEKS',
+      repaymentFrequency: 'WEEKLY',
+      calculationType: 'FLAT',
+      status: LoanStatus.ACTIVE,
+      assignedRouteId: 'RT1',
+      assignedTo: assignedAgentId,
+      branchId: mainBranch._id,
+      disbursementDate: new Date(Date.now() - 60 * 86400000),
+    },
+    { upsert: true }
+  );
+
+  await loanModel.findOneAndUpdate(
+    { loanCode: 'LN-202610-00312' },
+    {
+      loanCode: 'LN-202610-00312',
+      customerId: senthil._id,
+      loanType: LoanType.METAL, // Gold
+      principalPaise: 12000000, // ₹1,20,000
+      totalInterestPaise: 3000000,
+      totalPayablePaise: 15000000,
+      outstandingPrincipalPaise: 7600000,
+      outstandingInterestPaise: 1900000,
+      installmentAmountPaise: 350000, // ₹3,500/month
+      interestRatePercent: 25,
+      tenure: 12,
+      tenureUnit: 'MONTHS',
+      repaymentFrequency: 'MONTHLY',
+      calculationType: 'FLAT',
+      status: LoanStatus.ACTIVE,
+      assignedRouteId: 'RT2',
+      assignedTo: assignedAgentId,
+      branchId: mainBranch._id,
+      disbursementDate: new Date(Date.now() - 90 * 86400000),
+    },
+    { upsert: true }
+  );
+
   console.log('✨ Comprehensive Database Seeding Complete!');
-  await app.close();
-  process.exit(0);
+  if (!existingApp) {
+    await app.close();
+    process.exit(0);
+  }
 }
 
-seed().catch((err) => {
-  console.error('❌ Seeding failed:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  seedDatabase().catch((err) => {
+    console.error('❌ Seeding failed:', err);
+    process.exit(1);
+  });
+}

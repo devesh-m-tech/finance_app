@@ -33,30 +33,24 @@ export class Address {
 }
 
 @Schema({ _id: false })
-export class Guarantor {
-  @Prop({ required: true })
-  fullName: string;
-
-  @Prop({ required: true })
-  mobile: string;
-
-  @Prop({ required: true })
-  relationship: string;
-
-  @Prop({ type: Address, required: true })
-  address: Address;
+export class BankAccount {
+  @Prop({ default: '' })
+  accountNumber: string;
 
   @Prop({ default: '' })
-  maskedAadhaar: string;
+  ifsc: string;
 
   @Prop({ default: '' })
-  aadhaarHash: string;
+  bankName: string;
+
+  @Prop({ default: '' })
+  branch: string;
 }
 
 @Schema({ _id: false })
 export class CustomerDocItem {
   @Prop({ required: true })
-  docType: string; // 'AADHAAR_FRONT', 'AADHAAR_BACK', 'PAN', 'PHOTO', 'SIGNATURE', 'RATION_CARD', 'INCOME_PROOF'
+  docType: string; // 'AADHAAR_FRONT', 'AADHAAR_BACK', 'PAN', 'PHOTO', 'SIGNATURE', 'RATION_CARD', 'INCOME_PROOF', 'PASSBOOK', 'BANK_STATEMENT', 'DRIVING_LICENSE', 'RC_BOOK', 'VALUATION_SHEET'
 
   @Prop({ required: true })
   title: string;
@@ -98,6 +92,42 @@ export class BiometricProfile {
   capturedAt?: Date;
 }
 
+@Schema({ _id: false })
+export class Guarantor {
+  @Prop({ required: true })
+  fullName: string;
+
+  @Prop({ required: true })
+  mobile: string;
+
+  @Prop({ required: true })
+  relationship: string;
+
+  @Prop({ type: Address, required: true })
+  address: Address;
+
+  @Prop({ default: '' })
+  maskedAadhaar: string;
+
+  @Prop({ default: '' })
+  aadhaarHash: string;
+
+  @Prop({ default: '' })
+  panNumber: string;
+
+  @Prop({ default: '' })
+  voterId: string;
+
+  @Prop({ type: BankAccount, default: () => ({}) })
+  bankAccount?: BankAccount;
+
+  @Prop({ type: [CustomerDocItem], default: [] })
+  documents: CustomerDocItem[];
+
+  @Prop({ type: BiometricProfile, default: null })
+  biometrics?: BiometricProfile;
+}
+
 @Schema({ timestamps: true, collection: 'customers' })
 export class Customer {
   @Prop({ required: true, unique: true, index: true })
@@ -136,6 +166,15 @@ export class Customer {
   @Prop({ default: '' })
   maskedPan: string;
 
+  @Prop({ default: '' })
+  voterId: string;
+
+  @Prop({ type: [String], default: [] })
+  chequeNumbers: string[];
+
+  @Prop({ type: BankAccount, default: () => ({}) })
+  bankAccount?: BankAccount;
+
   @Prop({ default: 0 })
   cibilScore: number;
 
@@ -168,6 +207,9 @@ export class Customer {
 
   @Prop({ type: [CustomerDocItem], default: [] })
   documents: CustomerDocItem[];
+
+  @Prop({ type: [CustomerDocItem], default: [] })
+  documentHistory: CustomerDocItem[];
 
   @Prop({ type: BiometricProfile, default: null })
   biometrics?: BiometricProfile;

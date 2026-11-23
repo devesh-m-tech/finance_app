@@ -9,8 +9,10 @@ export class CryptoUtil {
    * Encrypts plaintext using AES-256-GCM.
    * Returns base64 payload containing IV + Auth Tag + Ciphertext.
    */
-  static encrypt(plaintext: string, keyHex: string): string {
-    const key = Buffer.from(keyHex.slice(0, 64), 'hex');
+  static encrypt(plaintext: string, keyHex?: string): string {
+    const defaultKey = process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const effectiveKey = keyHex || defaultKey;
+    const key = Buffer.from(effectiveKey.slice(0, 64), 'hex');
     const iv = crypto.randomBytes(this.IV_LENGTH);
     const cipher = crypto.createCipheriv(this.ALGORITHM, key, iv);
 
@@ -28,8 +30,10 @@ export class CryptoUtil {
   /**
    * Decrypts AES-256-GCM base64 packed payload.
    */
-  static decrypt(base64Payload: string, keyHex: string): string {
-    const key = Buffer.from(keyHex.slice(0, 64), 'hex');
+  static decrypt(base64Payload: string, keyHex?: string): string {
+    const defaultKey = process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const effectiveKey = keyHex || defaultKey;
+    const key = Buffer.from(effectiveKey.slice(0, 64), 'hex');
     const packed = Buffer.from(base64Payload, 'base64');
 
     const iv = packed.subarray(0, this.IV_LENGTH);
@@ -58,6 +62,13 @@ export class CryptoUtil {
       .createHmac('sha256', secret)
       .update(value.trim().toUpperCase())
       .digest('hex');
+  }
+
+  /**
+   * Generates SHA-256 hash for sensitive data (fingerprint minutiae, Aadhaar, PAN).
+   */
+  static hashSensitive(value: string): string {
+    return crypto.createHash('sha256').update(value).digest('hex');
   }
 
   /**

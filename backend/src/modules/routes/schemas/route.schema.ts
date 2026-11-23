@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Types } from 'mongoose';
-import { softDeletePlugin } from '../../database/plugins/soft-delete.plugin';
+import { softDeletePlugin } from '../../../database/plugins/soft-delete.plugin';
 
 export type RouteDocument = Route & Document;
 

@@ -1,35 +1,159 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
-  StatusBar,
   TouchableOpacity,
+  Platform,
+  StatusBar as RNStatusBar,
+  Image,
 } from 'react-native';
-import { useRouter } from 'expo-router';
-import { useAuth } from '../../features/auth/AuthContext';
+import { StatusBar } from 'expo-status-bar';
+import { useRouter, useFocusEffect } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth, getGreetingName } from '../../features/auth/AuthContext';
+import { useTheme } from '../../features/theme/ThemeContext';
 import { Card } from '../../components/Card';
 import { Button } from '../../components/Button';
 import { Badge } from '../../components/Badge';
 import { CountUp } from '../../components/CountUp';
-import { colors } from '@shared/theme/colors';
+import { ThemeToggle } from '../../components/ThemeToggle';
 import { spacing, radii } from '@shared/theme/spacing';
-import { typography } from '@shared/theme/typography';
+import { CustomerStore } from '../../features/customers/customerStore';
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { user, isModuleBlocked, hasPermission } = useAuth();
+  const insets = useSafeAreaInsets();
+  const { user, isModuleBlocked, api } = useAuth();
+  const { colors, isDark } = useTheme();
 
   const role = user?.role || 'SALESPERSON';
+  const displayName = getGreetingName(user);
 
-  // Demo dynamic figures in paise
-  const [collectedTodayPaise] = useState(4850000); // ₹48,500
-  const [targetPaise] = useState(6000000); // ₹60,000
-  const [portfolioTotalPaise] = useState(1485000000); // ₹1,48,50,000
+  // Live figures in paise
+  const [collectedTodayPaise, setCollectedTodayPaise] = useState(4850000);
+  const [targetPaise, setTargetPaise] = useState(6000000);
+  const [portfolioTotalPaise, setPortfolioTotalPaise] = useState(1485000000);
+  const [activeBorrowersCount, setActiveBorrowersCount] = useState(418);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(3);
+  const [assignedRouteSheet, setAssignedRouteSheet] = useState<any[]>([]);
 
-  // 1. SALESPERSON HERO
+  // Fetch live dashboard & route sheet from backend API & reactive storage
+  const loadDashboardData = useCallback(async () => {
+    try {
+      const stats = await CustomerStore.getLiveStats(api);
+      const customers = await CustomerStore.getCustomers(api);
+
+      setCollectedTodayPaise(stats.collectedTodayPaise);
+      setPortfolioTotalPaise(stats.totalPortfolioPaise);
+      setActiveBorrowersCount(stats.activeBorrowersCount);
+      setPendingApprovalsCount(stats.pendingApprovalsCount);
+
+      // Build real-time route sheet directly from customer ledger
+      const sheet = customers.map((c) => ({
+        customerId: c.id,
+        customerName: c.name,
+        customerCode: c.customerCode,
+        loanType: c.loanType,
+        duePaise: c.duePaise,
+        status: c.duePaise === 0 ? 'PAID' : 'DUE',
+      }));
+      setAssignedRouteSheet(sheet);
+
+      if (api.isAuthenticated()) {
+        if (role === 'SALESPERSON') {
+          const res = await api.get<any>('/dashboard/own');
+          if (res?.success && res?.data) {
+            if (res.data.dailyTargetPaise !== undefined) setTargetPaise(res.data.dailyTargetPaise);
+          }
+        } else {
+          const res = await api.get<any>('/dashboard/portfolio');
+          if (res?.success && res?.data) {
+            if (res.data.totalPortfolioPaise !== undefined) setPortfolioTotalPaise(res.data.totalPortfolioPaise);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Dashboard live data fetch error:', err);
+    }
+  }, [role, api]);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadDashboardData();
+    }, [loadDashboardData])
+  );
+
+  const statusBarHeight = RNStatusBar.currentHeight || 0;
+  const topInset = Platform.OS === 'web'
+    ? 14
+    : Math.max(insets.top, statusBarHeight, 38) + (Platform.OS === 'android' ? 14 : 8);
+
+  // Apple Large Title Header with safe area cutout protection
+  const renderHeader = (badgeLabel: string, subtitle: string) => (
+    <View
+      style={[
+        styles.heroHeader,
+        {
+          backgroundColor: colors.surface,
+          borderBottomColor: colors.separator,
+          paddingTop: topInset,
+        },
+      ]}
+    >
+      <View style={styles.brandRow}>
+        <TouchableOpacity
+          style={styles.brandTag}
+          onPress={() => router.push('/profile')}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="Staff Profile & Settings"
+        >
+          <Image
+            source={require('../../assets/images/app-logo.png')}
+            style={styles.headerLogoThumb}
+            resizeMode="contain"
+          />
+          <View>
+            <Text style={[styles.brandTitle, { color: colors.primary }]}>SHRI AMUDHA FINANCE</Text>
+            <Text style={[styles.dateText, { color: colors.textSecondary }]}>
+              {subtitle}
+            </Text>
+          </View>
+        </TouchableOpacity>
+        <View style={styles.headerRight}>
+          <Badge label={badgeLabel} variant="primary" />
+          <TouchableOpacity
+            onPress={() => router.push('/profile')}
+            style={[
+              styles.topProfileBtn,
+              {
+                backgroundColor: colors.primarySoft,
+                borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.08)',
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Staff Profile & Settings"
+            activeOpacity={0.7}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          >
+            <Ionicons name="person" size={16} color={colors.primary} />
+          </TouchableOpacity>
+          <ThemeToggle compact />
+        </View>
+      </View>
+
+      <View style={styles.greetingRow}>
+        <Text style={[styles.greetingTitle, { color: colors.charcoal }]} numberOfLines={1}>
+          {displayName ? `Vanakkam, ${displayName}` : 'Vanakkam!'}
+        </Text>
+      </View>
+    </View>
+  );
+
+  // 1. SALESPERSON HERO VIEW
   if (role === 'SALESPERSON') {
     const progressPercent = Math.min(
       Math.round((collectedTodayPaise / targetPaise) * 100),
@@ -37,141 +161,302 @@ export default function HomeScreen() {
     );
 
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" backgroundColor={colors.primary} />
-        {/* Yellow Header */}
-        <View style={styles.heroHeader}>
-          <View style={styles.greetingRow}>
-            <View>
-              <Text style={styles.greetingTitle}>Vanakkam, {user?.fullName?.split(' ')[0] || 'Agent'}!</Text>
-              <Text style={styles.dateText}>Today: {new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })}</Text>
-            </View>
-            <Badge label="FIELD AGENT" variant="primary" />
-          </View>
-        </View>
+      <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        {renderHeader(
+          'FIELD AGENT',
+          `${new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} • Route Active`
+        )}
 
-        <ScrollView contentContainerStyle={styles.container}>
-          {/* Animated Collected Today Ring / Card */}
+        <ScrollView
+          contentContainerStyle={styles.container}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Collection Summary Hero Card - Graphite Metal Look */}
           <Card variant="hero" style={styles.salesHeroCard}>
-            <Text style={styles.kpiLabel}>COLLECTED TODAY</Text>
-            <CountUp endPaise={collectedTodayPaise} style={styles.bigAmount} />
+            <View style={styles.cardTopRow}>
+              <View style={styles.cardChipContainer}>
+                <View style={styles.goldChip} />
+                <Text style={styles.maskedCardNumber}>•••• 4921</Text>
+              </View>
+              <View style={[styles.statusPill, { backgroundColor: 'rgba(21, 128, 61, 0.20)' }]}>
+                <View style={[styles.liveDot, { backgroundColor: '#4ADE80' }]} />
+                <Text style={[styles.liveText, { color: '#4ADE80' }]}>ROUTE LIVE</Text>
+              </View>
+            </View>
 
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressBar, { width: `${progressPercent}%` }]} />
+            <Text style={[styles.kpiLabel, { color: '#A1A1A6', marginTop: spacing[3] }]}>COLLECTED TODAY</Text>
+            <CountUp endPaise={collectedTodayPaise} style={[styles.bigAmount, { color: '#FFFFFF' }]} />
+
+            <View style={[styles.progressTrack, { backgroundColor: 'rgba(255, 255, 255, 0.12)' }]}>
+              <View
+                style={[
+                  styles.progressBar,
+                  { width: `${progressPercent}%`, backgroundColor: colors.primary },
+                ]}
+              />
             </View>
             <View style={styles.progressLabels}>
-              <Text style={styles.progressSub}>Target: ₹60,000</Text>
-              <Text style={styles.progressPercent}>{progressPercent}% Achieved</Text>
+              <Text style={[styles.progressSub, { color: '#A1A1A6' }]}>
+                Daily Target: ₹{(targetPaise / 100).toLocaleString('en-IN')}
+              </Text>
+              <Text style={[styles.progressPercent, { color: colors.primary }]}>
+                {progressPercent}% Achieved
+              </Text>
             </View>
           </Card>
 
-          {/* TWO PRIMARY MANDATORY BUTTONS FOR SALESPERSON */}
-          <Text style={styles.sectionHeader}>QUICK FIELD ACTIONS</Text>
-          <View style={styles.bigButtonsRow}>
+          {/* Open Borderless Stat Blocks (Quiet Luxury Section 7) */}
+          <View style={[styles.openStatsCard, { backgroundColor: colors.surface, borderColor: colors.separator }]}>
+            <View style={styles.openStatBlock}>
+              <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>INFLOW TODAY</Text>
+              <Text style={[styles.openStatAmount, { color: colors.success }]}>
+                + ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}.00
+              </Text>
+            </View>
+            <View style={[styles.openStatDivider, { backgroundColor: colors.separator }]} />
+            <View style={styles.openStatBlock}>
+              <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>REMAINING TARGET</Text>
+              <Text style={[styles.openStatAmount, { color: colors.charcoal }]}>
+                − ₹{Math.max(0, (targetPaise - collectedTodayPaise) / 100).toLocaleString('en-IN')}.00
+              </Text>
+            </View>
+          </View>
+
+          {/* Quick Field Actions (Monochrome Soft Tiles) */}
+          <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+            QUICK FIELD ACTIONS
+          </Text>
+          <View style={styles.quickActionsGrid}>
             <TouchableOpacity
-              style={[styles.hugeButton, styles.hugeButtonPrimary]}
+              style={[
+                styles.actionTile,
+                {
+                  backgroundColor: colors.primary,
+                  borderColor: 'transparent',
+                },
+              ]}
               onPress={() => router.push('/new-customer')}
-              activeOpacity={0.85}
+              activeOpacity={0.88}
+              accessibilityRole="button"
+              accessibilityLabel="Add Customer"
             >
-              <Text style={styles.hugeButtonIcon}>➕</Text>
-              <Text style={styles.hugeButtonTitle}>ADD CUSTOMER</Text>
-              <Text style={styles.hugeButtonSub}>Full KYC & Biometric</Text>
+              <View style={[styles.actionIconCircle, { backgroundColor: 'rgba(255, 255, 255, 0.2)' }]}>
+                <Ionicons name="person-add" size={22} color="#FFFFFF" />
+              </View>
+              <Text style={[styles.actionTileTitle, { color: '#FFFFFF' }]}>
+                NEW CLIENT
+              </Text>
+              <Text style={[styles.actionTileSubPrimary, { color: 'rgba(255, 255, 255, 0.85)' }]}>
+                KYC & Biometric
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.hugeButton, styles.hugeButtonSecondary]}
+              style={[
+                styles.actionTile,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.separator,
+                },
+              ]}
               onPress={() => router.push('/(tabs)/collect')}
-              activeOpacity={0.85}
+              activeOpacity={0.88}
+              accessibilityRole="button"
+              accessibilityLabel="Collect Cash"
             >
-              <Text style={styles.hugeButtonIcon}>💵</Text>
-              <Text style={styles.hugeButtonTitle}>COLLECT CASH</Text>
-              <Text style={styles.hugeButtonSub}>Instant Print Receipt</Text>
+              <View style={[styles.actionIconCircle, { backgroundColor: colors.neutralSoft }]}>
+                <Ionicons name="wallet-outline" size={22} color={colors.textSecondary} />
+              </View>
+              <Text style={[styles.actionTileTitleSecondary, { color: colors.charcoal }]}>
+                COLLECT CASH
+              </Text>
+              <Text style={[styles.actionTileSub, { color: colors.textSecondary }]}>
+                Instant Receipt
+              </Text>
             </TouchableOpacity>
           </View>
 
           {/* End-of-Day Handover Quick Action */}
           <TouchableOpacity
             onPress={() => router.push('/handover')}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              backgroundColor: colors.surface,
-              borderWidth: 1,
-              borderColor: colors.border,
-              borderRadius: radii.md,
-              padding: spacing[3],
-              marginBottom: spacing[4],
-            }}
+            activeOpacity={0.88}
+            style={[
+              styles.handoverRowCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Daily Cash Handover"
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Text style={{ fontSize: 20, marginRight: spacing[2] }}>💼</Text>
-              <View>
-                <Text style={{ fontWeight: 'bold', color: colors.textPrimary }}>Daily Cash Handover</Text>
-                <Text style={{ fontSize: 12, color: colors.textSecondary }}>Submit counted cash denominations to manager</Text>
+            <View style={styles.handoverLeft}>
+              <View style={[styles.merchantIconBox, { backgroundColor: colors.warningSoft }]}>
+                <Ionicons name="calculator-outline" size={20} color={colors.warning} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                  Daily Cash Handover
+                </Text>
+                <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                  Reconcile counted denominations with branch manager
+                </Text>
               </View>
             </View>
-            <Text style={{ color: colors.primaryDark, fontWeight: 'bold' }}>Submit →</Text>
+            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
           </TouchableOpacity>
 
-          {/* Today's Assigned Collection Sheet */}
-          <Text style={styles.sectionHeader}>TODAY'S ASSIGNED COLLECTION (ROUTE 1)</Text>
-          <Card>
-            <View style={styles.customerRow}>
-              <View>
-                <Text style={styles.custName}>M. Murugan (Daily #D-104)</Text>
-                <Text style={styles.custLoc}>Town Hall, Cross 3 • Phone: 98421-XXXXX</Text>
+          {/* Quick Loan Calculator & Products Action */}
+          <TouchableOpacity
+            onPress={() => router.push('/loans')}
+            activeOpacity={0.88}
+            style={[
+              styles.handoverRowCard,
+              {
+                borderColor: colors.border,
+                backgroundColor: colors.surface,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Loan Calculator and Products"
+          >
+            <View style={styles.handoverLeft}>
+              <View style={[styles.merchantIconBox, { backgroundColor: colors.infoSoft }]}>
+                <Ionicons name="cube-outline" size={20} color={colors.info} />
               </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.dueAmt}>₹500 due</Text>
-                <Badge label="Pending" variant="warning" />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                  Loan Calculator & Products
+                </Text>
+                <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                  Daily, Weekly, Gold (75%), Silver (70%), MSME
+                </Text>
               </View>
             </View>
-          </Card>
+            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+          </TouchableOpacity>
 
-          <Card>
-            <View style={styles.customerRow}>
-              <View>
-                <Text style={styles.custName}>P. Lakshmi (Weekly #W-209)</Text>
-                <Text style={styles.custLoc}>RS Puram Flower Market • Phone: 98432-XXXXX</Text>
+          {/* Reports & P&L Statement Quick Action */}
+          <TouchableOpacity
+            onPress={() => router.push('/(tabs)/two')}
+            activeOpacity={0.88}
+            style={[
+              styles.handoverRowCard,
+              {
+                borderColor: colors.border,
+                backgroundColor: colors.surface,
+              },
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Reports and Profit & Loss"
+          >
+            <View style={styles.handoverLeft}>
+              <View style={[styles.merchantIconBox, { backgroundColor: colors.premiumSoft }]}>
+                <Ionicons name="pie-chart-outline" size={20} color={colors.premium} />
               </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.dueAmt}>₹1,200 due</Text>
-                <Badge label="Paid" variant="success" />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                  Loan Portfolio & Reports
+                </Text>
+                <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                  Portfolio recovery breakdown & performance
+                </Text>
               </View>
             </View>
-          </Card>
+            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
+          </TouchableOpacity>
+
+          {/* Today's Assigned Collection Sheet (Apple Inset Grouped List) */}
+          <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+            TODAY'S ROUTE SHEET
+          </Text>
+          <View
+            style={[
+              styles.routeSheetGroup,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            {assignedRouteSheet.length > 0 ? (
+              assignedRouteSheet.map((item, idx) => (
+                <React.Fragment key={item.loanId || item.customerId || idx}>
+                  {idx > 0 && <View style={[styles.hairlineDivider, { backgroundColor: colors.separator }]} />}
+                  <TouchableOpacity
+                    style={styles.customerRow}
+                    activeOpacity={0.8}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/(tabs)/collect',
+                        params: { customerId: item.customerId },
+                      })
+                    }
+                  >
+                    <View style={[styles.merchantIconBox, { backgroundColor: colors.primarySoft }]}>
+                      <Ionicons name="person" size={18} color={colors.primary} />
+                    </View>
+                    <View style={{ flex: 1, paddingRight: spacing[2] }}>
+                      <Text style={[styles.custName, { color: colors.charcoal }]} numberOfLines={1}>
+                        {item.customerName}
+                      </Text>
+                      <Text style={[styles.custLoc, { color: colors.textSecondary }]} numberOfLines={1}>
+                        {item.loanType} • Code: {item.customerCode}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={[styles.dueAmt, { color: colors.charcoal }]}>
+                        ₹{(item.duePaise / 100).toLocaleString('en-IN')}
+                      </Text>
+                      <Badge
+                        label={item.status === 'PAID' ? 'Paid' : 'Due Today'}
+                        variant={item.status === 'PAID' ? 'success' : 'warning'}
+                      />
+                    </View>
+                  </TouchableOpacity>
+                </React.Fragment>
+              ))
+            ) : (
+              <View style={{ padding: 20, alignItems: 'center' }}>
+                <Ionicons name="checkmark-done-circle-outline" size={32} color={colors.primary} />
+                <Text style={{ marginTop: 6, fontSize: 13, color: colors.charcoal, fontWeight: '600' }}>
+                  All Field Collections Settled for Today
+                </Text>
+                <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>
+                  Tap + New Client or Loans to onboard borrowers
+                </Text>
+              </View>
+            )}
+          </View>
         </ScrollView>
-      </SafeAreaView>
+      </View>
     );
   }
 
-  // 2. MANAGER HERO
+  // 2. MANAGER HERO VIEW
   if (role === 'MANAGER') {
     const isPnlBlocked = isModuleBlocked('pnl');
 
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <StatusBar barStyle="dark-content" backgroundColor={colors.primary} />
-        <View style={styles.heroHeader}>
-          <View style={styles.greetingRow}>
-            <View>
-              <Text style={styles.greetingTitle}>Manager: {user?.fullName}</Text>
-              <Text style={styles.dateText}>{user?.branch?.name || 'Main Branch - Coimbatore'}</Text>
-            </View>
-            <Badge label="BRANCH OPS" variant="primary" />
-          </View>
-        </View>
+      <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        {renderHeader(
+          'BRANCH OPS',
+          user?.branch?.name || 'Main Branch - Coimbatore'
+        )}
 
-        <ScrollView contentContainerStyle={styles.container}>
+        <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
           {/* Pending Approvals Queue Pulse */}
           <Card variant="hero" style={styles.pulseCard}>
             <View style={styles.pulseRow}>
-              <View style={styles.pulseDot} />
-              <Text style={styles.pulseTitle}>APPROVALS QUEUE (3 PENDING)</Text>
+              <View style={[styles.pulseDot, { backgroundColor: colors.warning }]} />
+              <Text style={[styles.pulseTitle, { color: colors.warning }]}>
+                APPROVALS QUEUE ({pendingApprovalsCount} PENDING)
+              </Text>
             </View>
-            <Text style={styles.pulseSub}>
-              2 Daily Loans & 1 Gold Collateral Loan awaiting credit verification.
+            <Text style={[styles.pulseSub, { color: colors.text }]}>
+              {pendingApprovalsCount} borrower applications awaiting verification & KYC clearance.
             </Text>
             <View style={{ flexDirection: 'row', gap: spacing[2], marginTop: spacing[3] }}>
               <Button
@@ -192,236 +477,496 @@ export default function HomeScreen() {
           </Card>
 
           {/* Branch Portfolio KPI */}
-          <Text style={styles.sectionHeader}>BRANCH PERFORMANCE</Text>
+          <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+            BRANCH PERFORMANCE
+          </Text>
           <View style={styles.kpiGrid}>
             <Card style={styles.kpiCard}>
-              <Text style={styles.kpiLabel}>TODAY'S COLLECTION</Text>
-              <Text style={styles.kpiValue}>₹1,84,500</Text>
-              <Badge label="12 Field Agents" variant="neutral" />
+              <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>TODAY'S COLLECTION</Text>
+              <Text style={[styles.kpiValue, { color: colors.charcoal }]}>
+                ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}
+              </Text>
+              <Badge label="Active Field Cash" variant="neutral" />
             </Card>
 
             <Card style={styles.kpiCard}>
-              <Text style={styles.kpiLabel}>ACTIVE BORROWERS</Text>
-              <Text style={styles.kpiValue}>418</Text>
-              <Badge label="98.2% Recovery" variant="success" />
+              <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>ACTIVE BORROWERS</Text>
+              <Text style={[styles.kpiValue, { color: colors.charcoal }]}>{activeBorrowersCount}</Text>
+              <Badge label="100% Verified" variant="success" />
             </Card>
           </View>
 
           {/* Conditional P&L preview or Restricted badge */}
           {isPnlBlocked ? (
-            <Card style={styles.restrictedCard}>
-              <Text style={styles.restrictedTitle}>🔒 Financial P&L Blocked</Text>
-              <Text style={styles.restrictedSub}>
+            <Card
+              style={[
+                styles.restrictedCard,
+                { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                <Ionicons name="lock-closed" size={16} color={colors.charcoal} />
+                <Text style={[styles.restrictedTitle, { color: colors.charcoal }]}>
+                  Financial P&L Blocked
+                </Text>
+              </View>
+              <Text style={[styles.restrictedSub, { color: colors.textSecondary }]}>
                 Branch net profit margins have been restricted for your manager account by the Super Admin.
               </Text>
             </Card>
           ) : (
-            <Card variant="gold">
-              <Text style={styles.kpiLabel}>BRANCH NET PROFIT (THIS MONTH)</Text>
-              <Text style={styles.kpiValue}>₹2,42,800</Text>
+            <Card>
+              <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>
+                BRANCH NET PROFIT (THIS MONTH)
+              </Text>
+              <Text style={[styles.kpiValue, { color: colors.charcoal }]}>₹2,42,800</Text>
               <Badge label="P&L Permitted" variant="success" />
+              <Button
+                title="View Full P&L & Reports →"
+                size="sm"
+                variant="outline"
+                onPress={() => router.push('/(tabs)/two')}
+                style={{ marginTop: spacing[3] }}
+              />
             </Card>
           )}
         </ScrollView>
-      </SafeAreaView>
+      </View>
     );
   }
 
-  // 3. SUPER ADMIN HERO
+  // 3. SUPER ADMIN HERO VIEW
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar barStyle="dark-content" backgroundColor={colors.primary} />
-      <View style={styles.heroHeader}>
-        <View style={styles.greetingRow}>
-          <View>
-            <Text style={styles.greetingTitle}>Organization Portfolio</Text>
-            <Text style={styles.dateText}>Owner & Super Admin Overview</Text>
-          </View>
-          <Badge label="SUPER ADMIN" variant="primary" />
-        </View>
-      </View>
+    <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      {renderHeader(
+        'SUPER ADMIN',
+        'Owner & Super Admin Overview'
+      )}
 
-      <ScrollView contentContainerStyle={styles.container}>
-        <Card variant="hero">
-          <Text style={styles.kpiLabel}>TOTAL ACTIVE PORTFOLIO</Text>
-          <CountUp endPaise={portfolioTotalPaise} style={styles.bigAmount} />
-          <Text style={styles.kpiSub}>Across 7 Product Lines in 4 Branches</Text>
+      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+        {/* Executive Asset Portfolio Card - Graphite Metal Card */}
+        <Card variant="hero" style={styles.salesHeroCard}>
+          <View style={styles.cardTopRow}>
+            <View style={styles.cardChipContainer}>
+              <View style={styles.goldChip} />
+              <Text style={styles.maskedCardNumber}>•••• 4921</Text>
+            </View>
+            <View style={[styles.statusPill, { backgroundColor: 'rgba(21, 128, 61, 0.20)' }]}>
+              <View style={[styles.liveDot, { backgroundColor: '#4ADE80' }]} />
+              <Text style={[styles.liveText, { color: '#4ADE80' }]}>LIVE LEDGER</Text>
+            </View>
+          </View>
+          <Text style={[styles.kpiLabel, { color: '#A1A1A6', marginTop: spacing[3] }]}>TOTAL ACTIVE PORTFOLIO</Text>
+          <CountUp endPaise={portfolioTotalPaise} style={[styles.bigAmount, { color: '#FFFFFF' }]} />
+          <View style={[styles.portfolioMetaRow, { borderTopColor: 'rgba(255, 255, 255, 0.12)' }]}>
+            <Text style={[styles.kpiSub, { color: '#A1A1A6' }]}>
+              Across 7 Product Lines in 4 Branches
+            </Text>
+            <Text style={[styles.accountsCount, { color: '#FFFFFF' }]}>
+              {activeBorrowersCount} Active Accounts
+            </Text>
+          </View>
         </Card>
 
-        <Text style={styles.sectionHeader}>SYSTEM ADMINISTRATION</Text>
-        <Card>
-          <Text style={styles.adminCardTitle}>Manager Restrictions & Security</Text>
-          <Text style={styles.adminCardDesc}>
-            Configure fine-grained module locks, approval ceilings, or loan-type blocks for branch managers.
-          </Text>
+        <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+          SYSTEM ADMINISTRATION
+        </Text>
+
+        {/* Manager Restrictions & Security */}
+        <Card style={styles.adminActionCard}>
+          <View style={styles.adminCardHeaderRow}>
+            <View style={[styles.merchantIconBox, { backgroundColor: colors.neutralSoft }]}>
+              <Ionicons name="shield-checkmark-outline" size={20} color={colors.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
+                Manager Restrictions & Security
+              </Text>
+              <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
+                Configure fine-grained module locks, approval ceilings, or loan-type blocks for branch managers.
+              </Text>
+            </View>
+          </View>
           <Button
             title="Manage Branch Restrictions →"
             variant="secondary"
-            onPress={() => router.push('/(tabs)/profile')}
+            onPress={() => router.push('/profile')}
             style={{ marginTop: spacing[3] }}
           />
         </Card>
 
-        <Card variant="gold">
-          <Text style={styles.adminCardTitle}>Gold & Silver Collateral Vault</Text>
-          <Text style={styles.adminCardDesc}>
-            Current gold reserve: 1,840.50 grams • Market Valuation: ₹1,24,50,000
-          </Text>
+        {/* Gold & Silver Collateral Vault */}
+        <Card style={styles.adminActionCard}>
+          <View style={styles.adminCardHeaderRow}>
+            <View style={[styles.merchantIconBox, { backgroundColor: colors.neutralSoft }]}>
+              <Ionicons name="cube-outline" size={20} color={colors.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
+                Gold & Silver Collateral Vault
+              </Text>
+              <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
+                Current gold reserve: 1,840.50 grams • Market Valuation: ₹1,24,50,000
+              </Text>
+            </View>
+          </View>
+          <View style={styles.vaultPillRow}>
+            <View style={[styles.vaultPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : colors.surfaceMuted }]}>
+              <Text style={[styles.vaultPillLabel, { color: colors.textSecondary }]}>Gold LTV Ceiling</Text>
+              <Text style={[styles.vaultPillValue, { color: colors.charcoal }]}>75% Max</Text>
+            </View>
+            <View style={[styles.vaultPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : colors.surfaceMuted }]}>
+              <Text style={[styles.vaultPillLabel, { color: colors.textSecondary }]}>Silver LTV Ceiling</Text>
+              <Text style={[styles.vaultPillValue, { color: colors.charcoal }]}>70% Max</Text>
+            </View>
+          </View>
+        </Card>
+
+        {/* Reports & Profit/Loss Audit */}
+        <Card style={styles.adminActionCard}>
+          <View style={styles.adminCardHeaderRow}>
+            <View style={[styles.merchantIconBox, { backgroundColor: colors.neutralSoft }]}>
+              <Ionicons name="pie-chart-outline" size={20} color={colors.textSecondary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
+                Reports & Profit/Loss Audit
+              </Text>
+              <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
+                Multi-loan type recovery metrics, PAR classification, and 12-month historical net profit trends.
+              </Text>
+            </View>
+          </View>
+          <Button
+            title="Open Reports & P&L Statement →"
+            variant="primary"
+            onPress={() => router.push('/(tabs)/two')}
+            style={{ marginTop: spacing[3] }}
+          />
         </Card>
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: colors.background,
   },
   heroHeader: {
-    backgroundColor: colors.primary,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[4],
-    paddingBottom: spacing[4],
-    borderBottomLeftRadius: radii.xl,
-    borderBottomRightRadius: radii.xl,
+    paddingHorizontal: spacing[5],
+    paddingBottom: spacing[3],
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: spacing[2],
+  },
+  brandTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  headerLogoThumb: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+  },
+  avatarInitial: {
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  brandTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  topProfileBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
   },
   greetingRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-  },
-  greetingTitle: {
-    fontSize: typography.fontSize.xl,
-    fontWeight: '800',
-    color: colors.textOnPrimary,
-  },
-  dateText: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textPrimary,
-    opacity: 0.85,
     marginTop: 2,
   },
+  greetingTitle: {
+    fontSize: 26,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+  },
+  dateText: {
+    fontSize: 12,
+    fontWeight: '400',
+  },
   container: {
-    padding: spacing[4],
-    paddingBottom: spacing[12],
+    padding: spacing[5],
+    paddingBottom: 125,
   },
   salesHeroCard: {
+    paddingVertical: spacing[5],
+    paddingHorizontal: spacing[5],
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: spacing[6],
+    marginBottom: 6,
+  },
+  cardChipContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  goldChip: {
+    width: 24,
+    height: 17,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#D4AF37',
+    backgroundColor: 'rgba(212, 175, 55, 0.25)',
+  },
+  maskedCardNumber: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#A1A1A6',
+    letterSpacing: 1.5,
+    fontVariant: ['tabular-nums'],
+  },
+  openStatsCard: {
+    flexDirection: 'row',
+    borderRadius: radii.xl,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingVertical: spacing[4],
+    paddingHorizontal: spacing[3],
+    marginVertical: spacing[3],
+  },
+  openStatBlock: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  openStatDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: '100%',
+  },
+  openStatLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  openStatAmount: {
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    marginTop: 4,
+    fontVariant: ['tabular-nums'],
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    gap: 5,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  liveText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
   },
   kpiLabel: {
-    fontSize: typography.fontSize.xs,
-    fontWeight: '700',
-    color: colors.primaryDeep,
-    letterSpacing: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  kpiSub: {
+    fontSize: 13,
+    fontWeight: '400',
+    marginTop: 2,
   },
   bigAmount: {
-    fontSize: typography.fontSize['4xl'],
-    fontWeight: '900',
-    color: colors.textPrimary,
-    marginVertical: spacing[2],
+    fontSize: 36,
+    fontWeight: '700',
+    letterSpacing: -1.0,
+    marginVertical: 4,
+    fontVariant: ['tabular-nums'],
+  },
+  portfolioMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: spacing[3],
+    paddingTop: spacing[3],
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(60, 60, 67, 0.12)',
+  },
+  accountsCount: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   progressTrack: {
-    width: '100%',
-    height: 8,
-    backgroundColor: colors.border,
-    borderRadius: radii.full,
-    marginTop: spacing[2],
+    height: 7,
+    borderRadius: radii.pill,
+    marginVertical: spacing[3],
     overflow: 'hidden',
   },
   progressBar: {
     height: '100%',
-    backgroundColor: colors.primaryDeep,
+    borderRadius: radii.pill,
   },
   progressLabels: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    width: '100%',
-    marginTop: spacing[2],
+    alignItems: 'center',
   },
   progressSub: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textSecondary,
+    fontSize: 13,
+    fontWeight: '400',
   },
   progressPercent: {
-    fontSize: typography.fontSize.xs,
-    fontWeight: '700',
-    color: colors.primaryDeep,
+    fontSize: 13,
+    fontWeight: '600',
   },
   sectionHeader: {
-    fontSize: typography.fontSize.xs,
-    fontWeight: '800',
-    color: colors.textSecondary,
-    letterSpacing: 1,
-    marginTop: spacing[6],
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    marginTop: spacing[5],
     marginBottom: spacing[2],
+    paddingHorizontal: 2,
   },
-  bigButtonsRow: {
+  quickActionsGrid: {
     flexDirection: 'row',
     gap: spacing[3],
   },
-  hugeButton: {
+  actionTile: {
     flex: 1,
-    height: 120,
-    borderRadius: radii.lg,
-    padding: spacing[4],
-    justifyContent: 'center',
+    borderRadius: radii['2xl'], // 24px Apple Squircle
+    borderWidth: 1,
+    paddingVertical: spacing[4],
+    paddingHorizontal: spacing[3],
     alignItems: 'center',
-    elevation: 3,
-    shadowColor: colors.primaryDeep,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.12,
-    shadowRadius: 6,
+    justifyContent: 'center',
+    minHeight: 110,
   },
-  hugeButtonPrimary: {
-    backgroundColor: colors.primary,
+  actionIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
   },
-  hugeButtonSecondary: {
-    backgroundColor: colors.surface,
-    borderWidth: 2,
-    borderColor: colors.primary,
+  actionTileTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: -0.1,
   },
-  hugeButtonIcon: {
-    fontSize: 28,
-    marginBottom: spacing[1],
+  actionTileTitleSecondary: {
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: -0.1,
   },
-  hugeButtonTitle: {
-    fontSize: typography.fontSize.sm,
-    fontWeight: '800',
-    color: colors.textOnPrimary,
-    textAlign: 'center',
-  },
-  hugeButtonSub: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textPrimary,
-    opacity: 0.75,
-    textAlign: 'center',
+  actionTileSubPrimary: {
+    fontSize: 11,
+    fontWeight: '500',
     marginTop: 2,
+  },
+  actionTileSub: {
+    fontSize: 11,
+    marginTop: 2,
+  },
+  handoverRowCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: radii['2xl'],
+    padding: spacing[4],
+    marginTop: spacing[2],
+  },
+  handoverLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    paddingRight: spacing[2],
+    gap: spacing[3],
+  },
+  merchantIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 12, // Apple Wallet 12px rounded square
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  handoverTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+  },
+  handoverSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  routeSheetGroup: {
+    borderRadius: radii['2xl'],
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+    marginTop: spacing[2],
+  },
+  hairlineDivider: {
+    height: StyleSheet.hairlineWidth,
+    width: '100%',
+  },
+  listCard: {
+    marginVertical: 4,
+    borderRadius: radii['2xl'],
   },
   customerRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    padding: spacing[4],
+    gap: spacing[3],
   },
   custName: {
-    fontSize: typography.fontSize.base,
-    fontWeight: '700',
-    color: colors.textPrimary,
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: -0.2,
   },
   custLoc: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textSecondary,
+    fontSize: 12,
     marginTop: 2,
   },
   dueAmt: {
-    fontSize: typography.fontSize.base,
-    fontWeight: '800',
-    color: colors.primaryDeep,
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.4,
     marginBottom: 4,
   },
   pulseCard: {
-    borderColor: colors.warning,
+    borderWidth: 1,
   },
   pulseRow: {
     flexDirection: 'row',
@@ -429,20 +974,19 @@ const styles = StyleSheet.create({
     gap: spacing[2],
   },
   pulseDot: {
-    width: 10,
-    height: 10,
+    width: 8,
+    height: 8,
     borderRadius: radii.full,
-    backgroundColor: colors.warning,
   },
   pulseTitle: {
-    fontSize: typography.fontSize.sm,
-    fontWeight: '800',
-    color: '#92400E',
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.4,
   },
   pulseSub: {
-    fontSize: typography.fontSize.sm,
-    color: colors.textPrimary,
+    fontSize: 14,
     marginTop: spacing[2],
+    lineHeight: 19,
   },
   kpiGrid: {
     flexDirection: 'row',
@@ -452,39 +996,63 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   kpiValue: {
-    fontSize: typography.fontSize['2xl'],
-    fontWeight: '800',
-    color: colors.textPrimary,
-    marginVertical: spacing[1],
-  },
-  kpiSub: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textSecondary,
-    marginTop: 2,
+    fontSize: 22,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    marginVertical: 4,
+    letterSpacing: -0.4,
   },
   restrictedCard: {
-    backgroundColor: colors.neutralLight,
     borderWidth: 1,
-    borderColor: colors.border,
+    padding: spacing[4],
   },
   restrictedTitle: {
-    fontSize: typography.fontSize.base,
-    fontWeight: '700',
-    color: colors.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
   },
   restrictedSub: {
-    fontSize: typography.fontSize.xs,
-    color: colors.textSecondary,
+    fontSize: 12,
     marginTop: spacing[1],
+    lineHeight: 16,
+  },
+  adminActionCard: {
+    marginTop: spacing[2],
+  },
+  adminCardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing[3],
   },
   adminCardTitle: {
-    fontSize: typography.fontSize.base,
-    fontWeight: '700',
-    color: colors.textPrimary,
+    fontSize: 16,
+    fontWeight: '600',
+    letterSpacing: -0.2,
   },
   adminCardDesc: {
-    fontSize: typography.fontSize.sm,
-    color: colors.textSecondary,
-    marginTop: spacing[1],
+    fontSize: 13,
+    marginTop: 4,
+    lineHeight: 18,
+  },
+  vaultPillRow: {
+    flexDirection: 'row',
+    gap: spacing[2],
+    marginTop: spacing[3],
+  },
+  vaultPill: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: 'rgba(60,60,67,0.1)',
+  },
+  vaultPillLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  vaultPillValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    marginTop: 2,
   },
 });

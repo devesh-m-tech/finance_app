@@ -1,8 +1,8 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import Storage from './storage';
 
 export interface PendingSyncItem {
   id: string;
-  type: 'PAYMENT' | 'CUSTOMER' | 'VISIT';
+  type: 'PAYMENT' | 'CUSTOMER' | 'VISIT' | 'LOAN' | 'DOCUMENT';
   payload: any;
   createdAt: string;
   status: 'PENDING' | 'SYNCING' | 'FAILED';
@@ -18,7 +18,7 @@ export class OfflineSyncQueue {
    */
   static async getQueue(): Promise<PendingSyncItem[]> {
     try {
-      const data = await AsyncStorage.getItem(QUEUE_STORAGE_KEY);
+      const data = await Storage.getItem(QUEUE_STORAGE_KEY);
       return data ? JSON.parse(data) : [];
     } catch {
       return [];
@@ -40,7 +40,7 @@ export class OfflineSyncQueue {
     };
 
     queue.push(item);
-    await AsyncStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
+    await Storage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
     return item;
   }
 
@@ -50,7 +50,7 @@ export class OfflineSyncQueue {
   static async remove(id: string): Promise<void> {
     const queue = await this.getQueue();
     const filtered = queue.filter((item) => item.id !== id);
-    await AsyncStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(filtered));
+    await Storage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(filtered));
   }
 
   /**
@@ -63,7 +63,7 @@ export class OfflineSyncQueue {
       item.status = status;
       if (error) item.error = error;
       if (status === 'FAILED') item.retryCount += 1;
-      await AsyncStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
+      await Storage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
     }
   }
 
@@ -73,5 +73,42 @@ export class OfflineSyncQueue {
   static async getPendingCount(): Promise<number> {
     const queue = await this.getQueue();
     return queue.filter((i) => i.status === 'PENDING' || i.status === 'FAILED').length;
+  }
+
+  /**
+   * Processes pending sync items against the backend API
+   */
+  static async processQueue(api: any): Promise<{ synced: number; failed: number }> {
+    const queue = await this.getQueue();
+    let synced = 0;
+    let failed = 0;
+
+    for (const item of queue) {
+      if (item.status === 'SYNCING') continue;
+      try {
+        await this.updateStatus(item.id, 'SYNCING');
+        let res: any;
+        if (item.type === 'PAYMENT') {
+          res = await api.post('/payments', item.payload);
+        } else if (item.type === 'CUSTOMER') {
+          res = await api.post('/customers', item.payload);
+        } else if (item.type === 'LOAN') {
+          res = await api.post('/loans', item.payload);
+        }
+
+        if (res && (res.success || res.data || res.id || res._id)) {
+          await this.remove(item.id);
+          synced++;
+        } else {
+          await this.updateStatus(item.id, 'FAILED', res?.error?.message || 'Server rejected');
+          failed++;
+        }
+      } catch (err: any) {
+        await this.updateStatus(item.id, 'FAILED', err.message);
+        failed++;
+      }
+    }
+
+    return { synced, failed };
   }
 }

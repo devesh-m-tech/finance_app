@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { View, Animated, StyleSheet, ViewStyle } from 'react-native';
-import { colors } from '@shared/theme/colors';
+import { Animated, StyleSheet, ViewStyle, Platform } from 'react-native';
+import { useTheme } from '../features/theme/ThemeContext';
 import { radii } from '@shared/theme/spacing';
 
 export interface SkeletonProps {
@@ -16,20 +16,21 @@ export const Skeleton: React.FC<SkeletonProps> = ({
   borderRadius = radii.sm,
   style,
 }) => {
-  const opacityAnim = useRef(new Animated.Value(0.3)).current;
+  const { colors } = useTheme();
+  const opacityAnim = useRef(new Animated.Value(0.4)).current;
 
   useEffect(() => {
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(opacityAnim, {
-          toValue: 0.8,
-          duration: 750,
-          useNativeDriver: true,
+          toValue: 0.9,
+          duration: 700,
+          useNativeDriver: Platform.OS !== 'web',
         }),
         Animated.timing(opacityAnim, {
-          toValue: 0.3,
-          duration: 750,
-          useNativeDriver: true,
+          toValue: 0.4,
+          duration: 700,
+          useNativeDriver: Platform.OS !== 'web',
         }),
       ])
     );
@@ -45,6 +46,7 @@ export const Skeleton: React.FC<SkeletonProps> = ({
           width: width as any,
           height,
           borderRadius,
+          backgroundColor: colors.surfaceMuted,
           opacity: opacityAnim,
         },
         style,
@@ -55,6 +57,6 @@ export const Skeleton: React.FC<SkeletonProps> = ({
 
 const styles = StyleSheet.create({
   skeleton: {
-    backgroundColor: colors.border,
+    marginVertical: 4,
   },
 });

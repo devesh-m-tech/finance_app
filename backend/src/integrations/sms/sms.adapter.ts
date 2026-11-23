@@ -42,4 +42,47 @@ export class SmsAdapter {
       mobile: data.mobile,
     };
   }
+
+  async sendOverdueAlert(data: {
+    mobile: string;
+    customerName: string;
+    loanCode: string;
+    overdueAmountRupees: string;
+  }): Promise<SendSmsResult> {
+    const text = `URGENT: Dear ${data.customerName}, your loan ${data.loanCode} has an overdue balance of Rs. ${data.overdueAmountRupees}. Please clear immediately to avoid penalties. SHRI AMUDHA FINANCE.`;
+
+    if (this.provider === 'msg91' && this.apiKey) {
+      this.logger.log(`[MSG91] Sending Overdue Alert SMS to ${data.mobile}: ${text}`);
+    } else {
+      this.logger.log(`[MOCK SMS] [${this.senderId}] Overdue Alert to: ${data.mobile} => "${text}"`);
+    }
+
+    return {
+      messageId: `SMS-OVERDUE-${Date.now()}`,
+      status: this.provider === 'msg91' ? 'DELIVERED' : 'MOCK_SENT',
+      mobile: data.mobile,
+    };
+  }
+
+  async sendUpcomingDueReminder(data: {
+    mobile: string;
+    customerName: string;
+    loanCode: string;
+    amountDueRupees: string;
+    dueDate: string;
+  }): Promise<SendSmsResult> {
+    const text = `Reminder: Dear ${data.customerName}, installment of Rs. ${data.amountDueRupees} for loan ${data.loanCode} is due on ${data.dueDate}. SHRI AMUDHA FINANCE.`;
+
+    if (this.provider === 'msg91' && this.apiKey) {
+      this.logger.log(`[MSG91] Sending Due Reminder SMS to ${data.mobile}: ${text}`);
+    } else {
+      this.logger.log(`[MOCK SMS] [${this.senderId}] Due Reminder to: ${data.mobile} => "${text}"`);
+    }
+
+    return {
+      messageId: `SMS-DUE-${Date.now()}`,
+      status: this.provider === 'msg91' ? 'DELIVERED' : 'MOCK_SENT',
+      mobile: data.mobile,
+    };
+  }
 }

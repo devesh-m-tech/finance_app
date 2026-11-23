@@ -2,6 +2,8 @@ import {
   Controller,
   Get,
   Post,
+  Put,
+  Delete,
   Body,
   Param,
   Query,
@@ -10,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagger';
 import { LoansService } from './loans.service';
-import { CreateLoanDto, PreviewLoanDto, ApproveLoanDto } from './dto/create-loan.dto';
+import { CreateLoanDto, UpdateLoanDto, PreviewLoanDto, ApproveLoanDto } from './dto/create-loan.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermission } from '../../common/decorators/require-permission.decorator';
 
@@ -26,6 +28,13 @@ export class LoansController {
     return this.loansService.preview(dto);
   }
 
+  @Get('categories/summary')
+  @RequirePermission('loans.daily:read')
+  @ApiOperation({ summary: 'Get category-wise loan metrics and portfolio overview' })
+  getCategoriesSummary(@CurrentUser() user: any) {
+    return this.loansService.getCategoriesSummary(user);
+  }
+
   @Post()
   @RequirePermission('loans.daily:create')
   @ApiOperation({ summary: 'Create a new loan application' })
@@ -36,23 +45,51 @@ export class LoansController {
 
   @Get()
   @RequirePermission('loans.daily:read')
-  @ApiOperation({ summary: 'List loans directory' })
+  @ApiOperation({ summary: 'List loans directory with category filter and search' })
   findAll(
     @CurrentUser() user: any,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
+    @Query('category') category?: string,
     @Query('status') status?: string,
     @Query('routeId') routeId?: string,
-    @Query('search') search?: string
+    @Query('search') search?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortOrder') sortOrder?: 'asc' | 'desc'
   ) {
-    return this.loansService.findAll(user, { page, limit, status, routeId, search });
+    return this.loansService.findAll(user, { page, limit, category, status, routeId, search, sortBy, sortOrder });
   }
 
   @Get(':id')
   @RequirePermission('loans.daily:read')
-  @ApiOperation({ summary: 'Get full loan details and repayment schedule' })
+  @ApiOperation({ summary: 'Get full loan details, financial summary, and repayment ledger' })
   findOne(@Param('id') id: string, @CurrentUser() user: any) {
     return this.loansService.findOne(id, user);
+  }
+
+  @Put(':id')
+  @RequirePermission('loans.daily:create')
+  @ApiOperation({ summary: 'Update loan metadata and configuration' })
+  update(
+    @Param('id') id: string,
+    @Body() dto: UpdateLoanDto,
+    @CurrentUser() user: any
+  ) {
+    return this.loansService.update(id, dto, user);
+  }
+
+  @Delete(':id')
+  @RequirePermission('loans.daily:create')
+  @ApiOperation({ summary: 'Soft-delete loan application if not yet disbursed' })
+  remove(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.loansService.remove(id, user);
+  }
+
+  @Get(':id/schedule')
+  @RequirePermission('loans.daily:read')
+  @ApiOperation({ summary: 'Get real-time derived amortization schedule' })
+  getSchedule(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.loansService.getSchedule(id, user);
   }
 
   @Post(':id/approve')
@@ -73,5 +110,13 @@ export class LoansController {
   @ApiOperation({ summary: 'Disburse an approved loan and activate repayment schedule' })
   disburse(@Param('id') id: string, @CurrentUser() user: any) {
     return this.loansService.disburse(id, user);
+  }
+
+  @Post(':id/settle-collateral')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission('loans.daily:approve')
+  @ApiOperation({ summary: 'Release collateral (Gold/Vehicle/Property) after loan payoff' })
+  settleCollateral(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.loansService.settleCollateral(id, user);
   }
 }

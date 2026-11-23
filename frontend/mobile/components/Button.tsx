@@ -2,21 +2,22 @@ import React from 'react';
 import {
   TouchableOpacity,
   Text,
+  View,
   ActivityIndicator,
   StyleSheet,
   ViewStyle,
   TextStyle,
   Animated,
+  Platform,
 } from 'react-native';
-import { colors } from '@shared/theme/colors';
-import { radii, spacing } from '@shared/theme/spacing';
-import { typography } from '@shared/theme/typography';
+import { useTheme } from '../features/theme/ThemeContext';
+import { radii, spacing, controls } from '@shared/theme/spacing';
 import { motionTokens } from '@shared/motion/tokens';
 
 export interface ButtonProps {
   title: string;
   onPress: () => void;
-  variant?: 'primary' | 'secondary' | 'destructive' | 'outline';
+  variant?: 'primary' | 'secondary' | 'destructive' | 'outline' | 'ghost';
   size?: 'sm' | 'md' | 'lg';
   loading?: boolean;
   disabled?: boolean;
@@ -36,53 +37,88 @@ export const Button: React.FC<ButtonProps> = ({
   textStyle,
   icon,
 }) => {
+  const { colors, isDark } = useTheme();
   const scaleAnim = React.useRef(new Animated.Value(1)).current;
 
   const handlePressIn = () => {
     Animated.spring(scaleAnim, {
-      toValue: 0.97,
-      useNativeDriver: true,
-      ...motionTokens.spring.snappy,
+      toValue: 0.96, // Apple standard press-scale
+      useNativeDriver: Platform.OS !== 'web',
+      ...motionTokens.spring.appleTouch,
     }).start();
   };
 
   const handlePressOut = () => {
     Animated.spring(scaleAnim, {
       toValue: 1,
-      useNativeDriver: true,
-      ...motionTokens.spring.snappy,
+      useNativeDriver: Platform.OS !== 'web',
+      ...motionTokens.spring.appleTouch,
     }).start();
   };
 
-  const getContainerStyle = () => {
+  const getContainerStyle = (): ViewStyle => {
     switch (variant) {
       case 'secondary':
-        return styles.secondaryContainer;
+        return {
+          backgroundColor: isDark ? colors.surfaceElevated : '#E5E5EA',
+          borderWidth: 0,
+        };
       case 'destructive':
-        return styles.destructiveContainer;
+        return {
+          backgroundColor: colors.errorSoft,
+          borderWidth: 1,
+          borderColor: isDark ? 'rgba(255, 69, 58, 0.35)' : 'rgba(255, 69, 58, 0.25)',
+        };
       case 'outline':
-        return styles.outlineContainer;
+        return {
+          backgroundColor: 'transparent',
+          borderWidth: 1.5,
+          borderColor: colors.primary,
+        };
+      case 'ghost':
+        return {
+          backgroundColor: 'transparent',
+        };
       case 'primary':
       default:
-        return styles.primaryContainer;
+        return {
+          backgroundColor: colors.primary,
+          shadowColor: colors.primary,
+          shadowOffset: { width: 0, height: 4 },
+          shadowOpacity: isDark ? 0.40 : 0.24,
+          shadowRadius: 10,
+          elevation: 3,
+        };
     }
   };
 
-  const getTextStyle = () => {
+  const getTextStyle = (): TextStyle => {
     switch (variant) {
       case 'secondary':
-        return styles.secondaryText;
+        return {
+          color: colors.text,
+        };
       case 'destructive':
-        return styles.destructiveText;
+        return {
+          color: colors.error,
+        };
       case 'outline':
-        return styles.outlineText;
+        return {
+          color: colors.primary,
+        };
+      case 'ghost':
+        return {
+          color: colors.textSecondary,
+        };
       case 'primary':
       default:
-        return styles.primaryText;
+        return {
+          color: colors.onPrimary,
+        };
     }
   };
 
-  const getSizeStyle = () => {
+  const getSizeStyle = (): ViewStyle => {
     switch (size) {
       case 'sm':
         return styles.sizeSm;
@@ -94,41 +130,62 @@ export const Button: React.FC<ButtonProps> = ({
     }
   };
 
+  const getTextSizeStyle = (): TextStyle => {
+    switch (size) {
+      case 'sm':
+        return styles.textSm;
+      case 'lg':
+        return styles.textLg;
+      case 'md':
+      default:
+        return styles.textMd;
+    }
+  };
+
   return (
     <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
       <TouchableOpacity
-        activeOpacity={0.85}
+        activeOpacity={0.88}
         onPress={onPress}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         disabled={disabled || loading}
+        accessibilityRole="button"
+        accessibilityLabel={title}
         style={[
           styles.baseContainer,
           getContainerStyle(),
           getSizeStyle(),
-          (disabled || loading) && styles.disabledContainer,
+          (disabled || loading) && {
+            opacity: 0.45,
+            backgroundColor: colors.surfaceMuted,
+            shadowOpacity: 0,
+            elevation: 0,
+          },
           style,
         ]}
       >
         {loading ? (
           <ActivityIndicator
-            color={variant === 'primary' ? colors.textOnPrimary : colors.primaryDark}
+            color={variant === 'primary' ? colors.onPrimary : colors.text}
             size="small"
           />
         ) : (
-          <>
-            {icon ? <>{icon}</> : null}
+          <View style={styles.contentRow}>
+            {icon ? <View style={styles.iconBox}>{icon}</View> : null}
             <Text
               style={[
                 styles.baseText,
                 getTextStyle(),
-                disabled && styles.disabledText,
+                getTextSizeStyle(),
+                disabled && { color: colors.textDisabled },
                 textStyle,
               ]}
+              numberOfLines={1}
             >
               {title}
             </Text>
-          </>
+          </View>
         )}
       </TouchableOpacity>
     </Animated.View>
@@ -137,84 +194,47 @@ export const Button: React.FC<ButtonProps> = ({
 
 const styles = StyleSheet.create({
   baseContainer: {
-    borderRadius: radii.md, // 12px mandatory
+    borderRadius: radii.md, // 14px
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing[4],
+  },
+  contentRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: spacing[2],
+  },
+  iconBox: {
+    marginRight: spacing[2],
   },
   sizeSm: {
-    minHeight: 36,
+    height: controls.hSm, // 36px
+    minHeight: controls.hSm,
     paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1],
+    borderRadius: radii.sm,
   },
   sizeMd: {
-    minHeight: spacing[12], // 48px minimum touch target
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
+    height: controls.hMd, // 44px (Apple HIG target)
+    minHeight: controls.hMd,
+    borderRadius: radii.md,
   },
   sizeLg: {
-    minHeight: 56,
+    height: controls.hLg, // 52px (Apple Primary CTA)
+    minHeight: controls.hLg,
     paddingHorizontal: spacing[6],
-    paddingVertical: spacing[4],
-  },
-
-  // Primary: Yellow fill, dark text
-  primaryContainer: {
-    backgroundColor: colors.primary,
-    shadowColor: colors.primaryDeep,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.15,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  primaryText: {
-    color: colors.textOnPrimary, // ALWAYS dark text on yellow
-    fontWeight: '600',
-  },
-
-  // Secondary: White surface, yellow border
-  secondaryContainer: {
-    backgroundColor: colors.surface,
-    borderWidth: 1.5,
-    borderColor: colors.border,
-  },
-  secondaryText: {
-    color: colors.textPrimary,
-    fontWeight: '600',
-  },
-
-  // Destructive: Red outline with confirmation
-  destructiveContainer: {
-    backgroundColor: colors.surface,
-    borderWidth: 1.5,
-    borderColor: colors.danger,
-  },
-  destructiveText: {
-    color: colors.danger,
-    fontWeight: '600',
-  },
-
-  outlineContainer: {
-    backgroundColor: 'transparent',
-    borderWidth: 1,
-    borderColor: colors.primaryDark,
-  },
-  outlineText: {
-    color: colors.primaryDark,
-    fontWeight: '600',
-  },
-
-  disabledContainer: {
-    opacity: 0.5,
-    elevation: 0,
-    shadowOpacity: 0,
+    borderRadius: radii.lg,
   },
   baseText: {
-    fontSize: typography.fontSize.base, // 16px minimum
-    textAlign: 'center',
+    fontWeight: '600',
+    letterSpacing: -0.2,
   },
-  disabledText: {
-    color: colors.textMuted,
+  textSm: {
+    fontSize: 13,
+  },
+  textMd: {
+    fontSize: 15,
+  },
+  textLg: {
+    fontSize: 17,
   },
 });

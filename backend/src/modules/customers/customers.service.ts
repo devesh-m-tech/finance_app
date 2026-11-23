@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, ForbiddenException 
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { Customer, CustomerDocument, CustomerStatus } from './schemas/customer.schema';
-import { CreateCustomerDto, VerifyCustomerDto, AddDocumentDto } from './dto/create-customer.dto';
+import { CreateCustomerDto, UpdateCustomerDto, VerifyCustomerDto, AddDocumentDto } from './dto/create-customer.dto';
 import { CounterService } from '../../database/counters/counter.service';
 import { CryptoUtil } from '../../common/utils/crypto';
 
@@ -15,6 +15,13 @@ export class CustomersService {
 
   async create(dto: CreateCustomerDto, user: any): Promise<Customer> {
     const customerCode = await this.counterService.generateFormattedCode('CUST', 'customer_code', 5);
+
+    if (dto.mobile) {
+      const existingMobile = await this.customerModel.findOne({ mobile: dto.mobile, isDeleted: false });
+      if (existingMobile) {
+        throw new BadRequestException(`Customer with mobile ${dto.mobile} already exists (Code: ${existingMobile.customerCode})`);
+      }
+    }
 
     let aadhaarHash = '';
     let encryptedAadhaar = '';
@@ -57,6 +64,11 @@ export class CustomersService {
         address: dto.guarantor.address,
         maskedAadhaar: dto.guarantor.aadhaarNumber ? CryptoUtil.maskAadhaar(dto.guarantor.aadhaarNumber) : '',
         aadhaarHash: dto.guarantor.aadhaarNumber ? CryptoUtil.hashSensitive(dto.guarantor.aadhaarNumber) : '',
+        panNumber: dto.guarantor.panNumber || '',
+        voterId: dto.guarantor.voterId || '',
+        bankAccount: dto.guarantor.bankAccount || {},
+        documents: [],
+        biometrics: dto.guarantor.biometrics || null,
       };
     }
 
@@ -81,6 +93,9 @@ export class CustomersService {
       panHash,
       encryptedPan,
       maskedPan,
+      voterId: dto.voterId || '',
+      chequeNumbers: dto.chequeNumbers || [],
+      bankAccount: dto.bankAccount || {},
       status: CustomerStatus.SUBMITTED,
       assignedRouteId: dto.assignedRouteId || 'ROUTE-001',
       assignedTo,
@@ -89,6 +104,7 @@ export class CustomersService {
       guarantor: guarantorData,
       customFields: dto.customFields || {},
       documents: [],
+      documentHistory: [],
     });
 
     return created.save();
@@ -215,12 +231,114 @@ export class CustomersService {
     };
 
     if (existingIndex >= 0) {
+      if (!customer.documentHistory) customer.documentHistory = [];
+      customer.documentHistory.push(customer.documents[existingIndex]);
       customer.documents[existingIndex] = newDoc as any;
     } else {
       customer.documents.push(newDoc as any);
     }
 
+    customer.rev += 1;
     return customer.save();
+  }
+
+  async removeDocument(id: string, docType: string, user: any): Promise<Customer> {
+    const customer = await this.customerModel.findOne({ _id: id, isDeleted: false });
+    if (!customer) {
+      throw new NotFoundException(`Customer with ID ${id} not found`);
+    }
+
+    const docIndex = customer.documents.findIndex((d) => d.docType === docType);
+    if (docIndex === -1) {
+      throw new NotFoundException(`Document ${docType} not found for this customer`);
+    }
+
+    if (!customer.documentHistory) {
+      customer.documentHistory = [];
+    }
+    const removed = customer.documents[docIndex];
+    (removed as any).status = 'ARCHIVED';
+    customer.documentHistory.push(removed);
+    customer.documents.splice(docIndex, 1);
+    customer.rev += 1;
+
+    return customer.save();
+  }
+
+  async update(id: string, dto: UpdateCustomerDto, user: any): Promise<Customer> {
+    const customer = await this.customerModel.findOne({ _id: id, isDeleted: false });
+    if (!customer) {
+      throw new NotFoundException(`Customer with ID ${id} not found`);
+    }
+
+    if (user.roles?.includes('SALESPERSON') && customer.assignedTo?._id?.toString() !== user.id) {
+      throw new ForbiddenException('You can only edit customers assigned to your route/profile');
+    }
+
+    if (dto.mobile && dto.mobile !== customer.mobile) {
+      const existingMobile = await this.customerModel.findOne({
+        mobile: dto.mobile,
+        isDeleted: false,
+        _id: { $ne: id },
+      });
+      if (existingMobile) {
+        throw new BadRequestException(
+          `Customer with mobile ${dto.mobile} already exists (Code: ${existingMobile.customerCode})`
+        );
+      }
+      customer.mobile = dto.mobile;
+    }
+
+    if (dto.fullName) customer.fullName = dto.fullName;
+    if (dto.dob) customer.dob = dto.dob;
+    if (dto.gender) customer.gender = dto.gender;
+    if (dto.address) customer.address = dto.address as any;
+    if (dto.voterId !== undefined) customer.voterId = dto.voterId;
+    if (dto.chequeNumbers !== undefined) customer.chequeNumbers = dto.chequeNumbers;
+    if (dto.bankAccount) customer.bankAccount = dto.bankAccount as any;
+    if (dto.assignedRouteId) customer.assignedRouteId = dto.assignedRouteId;
+    if (dto.assignedTo) customer.assignedTo = new Types.ObjectId(dto.assignedTo);
+    if (dto.customFields) customer.customFields = { ...customer.customFields, ...dto.customFields };
+
+    if (dto.guarantor) {
+      customer.guarantor = {
+        fullName: dto.guarantor.fullName,
+        mobile: dto.guarantor.mobile,
+        relationship: dto.guarantor.relationship,
+        address: dto.guarantor.address as any,
+        maskedAadhaar: dto.guarantor.aadhaarNumber
+          ? CryptoUtil.maskAadhaar(dto.guarantor.aadhaarNumber)
+          : (customer.guarantor?.maskedAadhaar || ''),
+        aadhaarHash: dto.guarantor.aadhaarNumber
+          ? CryptoUtil.hashSensitive(dto.guarantor.aadhaarNumber)
+          : (customer.guarantor?.aadhaarHash || ''),
+        panNumber: dto.guarantor.panNumber || customer.guarantor?.panNumber || '',
+        voterId: dto.guarantor.voterId || customer.guarantor?.voterId || '',
+        bankAccount: (dto.guarantor.bankAccount as any) || customer.guarantor?.bankAccount || {},
+        documents: customer.guarantor?.documents || [],
+        biometrics: (dto.guarantor.biometrics as any) || customer.guarantor?.biometrics || null,
+      };
+    }
+
+    customer.rev += 1;
+    return customer.save();
+  }
+
+  async remove(id: string, user: any): Promise<{ success: boolean; message: string }> {
+    const customer = await this.customerModel.findOne({ _id: id, isDeleted: false });
+    if (!customer) {
+      throw new NotFoundException(`Customer with ID ${id} not found`);
+    }
+
+    customer.isDeleted = true;
+    customer.deletedAt = new Date();
+    customer.rev += 1;
+    await customer.save();
+
+    return {
+      success: true,
+      message: `Customer ${customer.customerCode} deleted successfully`,
+    };
   }
 
   async verifyDocument(

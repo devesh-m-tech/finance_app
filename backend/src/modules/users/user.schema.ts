@@ -7,6 +7,9 @@ export class User extends Document {
   @Prop({ required: true, unique: true, lowercase: true, trim: true, index: true })
   username: string;
 
+  @Prop({ unique: true, sparse: true, lowercase: true, trim: true, index: true })
+  email?: string;
+
   @Prop({ required: true })
   passwordHash: string;
 
@@ -34,6 +37,21 @@ export class User extends Document {
 
   @Prop({ default: true, index: true })
   isActive: boolean;
+
+  @Prop({ default: false })
+  isEmailVerified: boolean;
+
+  @Prop({ default: null })
+  activationToken?: string;
+
+  @Prop({ default: null })
+  activationExpiresAt?: Date;
+
+  @Prop({ type: [String], default: [] })
+  customPermissions: string[];
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', default: null })
+  createdBy?: MongooseSchema.Types.ObjectId;
 
   @Prop({ default: null })
   lastLoginAt?: Date;

@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Text, TextStyle } from 'react-native';
+import { Text, TextStyle, StyleProp, StyleSheet } from 'react-native';
 import { formatPaiseToRupees } from '@shared/theme/typography';
 import { motionTokens } from '@shared/motion/tokens';
+import { useTheme } from '../features/theme/ThemeContext';
 
 export interface CountUpProps {
   endPaise: number;
   durationMs?: number;
-  style?: TextStyle;
+  style?: StyleProp<TextStyle>;
   includeDecimals?: boolean;
 }
 
@@ -16,6 +17,7 @@ export const CountUp: React.FC<CountUpProps> = ({
   style,
   includeDecimals = true,
 }) => {
+  const { colors } = useTheme();
   const [currentPaise, setCurrentPaise] = useState(0);
 
   useEffect(() => {
@@ -45,8 +47,16 @@ export const CountUp: React.FC<CountUpProps> = ({
   }, [endPaise, durationMs]);
 
   return (
-    <Text style={style}>
+    <Text style={[styles.text, { color: colors.charcoal }, style]}>
       {formatPaiseToRupees(currentPaise, includeDecimals)}
     </Text>
   );
 };
+
+const styles = StyleSheet.create({
+  text: {
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.5,
+    fontWeight: '800',
+  },
+});

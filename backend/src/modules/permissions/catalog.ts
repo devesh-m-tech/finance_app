@@ -124,9 +124,11 @@ export const PERMISSION_CATALOG: PermissionItem[] = [
 export const DEFAULT_ROLE_PERMISSIONS = {
   SUPER_ADMIN: PERMISSION_CATALOG.map((p) => p.key),
 
-  // Manager: All features by default, except protected Super Admin actions
+  // Manager: Operational features by default, strictly NO Profit & Loss and NO Salesperson creation
   MANAGER: PERMISSION_CATALOG.filter(
     (p) =>
+      p.key !== 'pnl:read' &&
+      p.key !== 'users:salespersons' &&
       p.key !== 'loans:override' &&
       p.key !== 'users:managers' &&
       p.key !== 'restrictions:manage' &&

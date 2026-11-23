@@ -50,6 +50,10 @@ export class ApiClient {
       });
 
       if (response.status === 401) {
+        if (!token) {
+          // Request had no auth token attached; return response without triggering session expiry
+          return await response.json();
+        }
         // Attempt refresh
         const refreshed = await this.tryRefreshToken();
         if (refreshed) {
@@ -95,6 +99,14 @@ export class ApiClient {
     } catch {
       return false;
     }
+  }
+
+  isAuthenticated(): boolean {
+    return !!this.config.getAccessToken();
+  }
+
+  getAccessToken(): string | null {
+    return this.config.getAccessToken();
   }
 
   // Typed convenience methods

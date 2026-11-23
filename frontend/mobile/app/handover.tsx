@@ -1,36 +1,108 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   ScrollView,
-  TouchableOpacity,
   TextInput,
   Alert,
+  StyleSheet,
+  TouchableOpacity,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
-import { colors } from '../../shared/theme/colors';
-import { spacing, radius, typography } from '../../shared/theme';
-import { Button } from '../components/ui/Button';
+import { Header } from '../components/Header';
+import { Card } from '../components/Card';
+import { Button } from '../components/Button';
+import { Input } from '../components/Input';
+import { useTheme } from '../features/theme/ThemeContext';
+import { useAuth } from '../features/auth/AuthContext';
+import { CustomerStore } from '../features/customers/customerStore';
+import { spacing, radii } from '@shared/theme/spacing';
 
 export default function CashHandoverScreen() {
   const router = useRouter();
+  const { colors, isDark } = useTheme();
+  const { api } = useAuth();
 
-  // Simulated today's collection summary
-  const totalCollectedCashRupees = 18500;
-  const totalCollectedUpiRupees = 4200;
+  // Live today's collection summary from customer store / backend
+  const [totalCollectedCashRupees, setTotalCollectedCashRupees] = useState(0);
+  const [totalCollectedUpiRupees, setTotalCollectedUpiRupees] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Denominations count
+  useFocusEffect(
+    useCallback(() => {
+      let mounted = true;
+      const fetchSummary = async () => {
+        try {
+          const stats = await CustomerStore.getLiveStats(api);
+          if (mounted && stats) {
+            setTotalCollectedCashRupees(Math.round(stats.collectedCashPaise / 100));
+            setTotalCollectedUpiRupees(Math.round(stats.collectedUpiPaise / 100));
+          }
+        } catch (err) {
+          console.warn('Live /handover summary fetch error:', err);
+        }
+      };
+      fetchSummary();
+      return () => {
+        mounted = false;
+      };
+    }, [api])
+  );
+
+  // Denominations count initialized clean to 0
   const [counts, setCounts] = useState({
     note2000: '0',
-    note500: '30', // 15,000
-    note200: '10',  // 2,000
-    note100: '12',  // 1,200
-    note50: '4',    // 200
-    note20: '4',    // 80
-    note10: '2',    // 20
+    note500: '0',
+    note200: '0',
+    note100: '0',
+    note50: '0',
+    note20: '0',
+    note10: '0',
     coins: '0',
   });
+
+  const handleAutoReconcile = () => {
+    let remaining = totalCollectedCashRupees;
+    const note500 = Math.floor(remaining / 500);
+    remaining %= 500;
+    const note200 = Math.floor(remaining / 200);
+    remaining %= 200;
+    const note100 = Math.floor(remaining / 100);
+    remaining %= 100;
+    const note50 = Math.floor(remaining / 50);
+    remaining %= 50;
+    const note20 = Math.floor(remaining / 20);
+    remaining %= 20;
+    const note10 = Math.floor(remaining / 10);
+    remaining %= 10;
+    const coins = remaining;
+
+    setCounts({
+      note2000: '0',
+      note500: note500.toString(),
+      note200: note200.toString(),
+      note100: note100.toString(),
+      note50: note50.toString(),
+      note20: note20.toString(),
+      note10: note10.toString(),
+      coins: coins.toString(),
+    });
+  };
+
+  const handleResetCounts = () => {
+    setCounts({
+      note2000: '0',
+      note500: '0',
+      note200: '0',
+      note100: '0',
+      note50: '0',
+      note20: '0',
+      note10: '0',
+      coins: '0',
+    });
+  };
 
   const [notes, setNotes] = useState('');
 
@@ -53,138 +125,193 @@ export default function CashHandoverScreen() {
 
   const discrepancyRupees = totalSubmittedCashRupees - totalCollectedCashRupees;
 
-  const handleSubmit = () => {
-    Alert.alert(
-      'Confirm Cash Handover',
-      `Submitted Cash: ₹${totalSubmittedCashRupees.toLocaleString('en-IN')}\nExpected Cash: ₹${totalCollectedCashRupees.toLocaleString(
-        'en-IN'
-      )}\nDiscrepancy: ₹${discrepancyRupees}\n\nSubmit handover to Branch Manager?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Confirm & Submit',
-          onPress: () => {
-            Alert.alert(
-              'Handover Submitted',
-              `Reference: HND-202610-00042\nStatus: ${
-                discrepancyRupees === 0 ? 'SUBMITTED' : 'DISCREPANCY_FLAGGED'
-              }\nPlease hand physical cash over to Branch Manager.`,
-              [{ text: 'OK', onPress: () => router.back() }]
-            );
-          },
-        },
-      ]
-    );
+  const handleSubmit = async () => {
+    const summaryText = `Submitted Cash: ₹${totalSubmittedCashRupees.toLocaleString('en-IN')}\nExpected Cash: ₹${totalCollectedCashRupees.toLocaleString('en-IN')}\nDiscrepancy: ₹${discrepancyRupees}\n\nSubmit handover to Branch Manager?`;
+
+    const executeSubmit = async () => {
+      const denominations = {
+        note2000: parseInt(counts.note2000, 10) || 0,
+        note500: parseInt(counts.note500, 10) || 0,
+        note200: parseInt(counts.note200, 10) || 0,
+        note100: parseInt(counts.note100, 10) || 0,
+        note50: parseInt(counts.note50, 10) || 0,
+        note20: parseInt(counts.note20, 10) || 0,
+        note10: parseInt(counts.note10, 10) || 0,
+        coins: parseInt(counts.coins, 10) || 0,
+      };
+
+      setIsSubmitting(true);
+      try {
+        const res = await api.post<any>('/handover/submit', {
+          denominations,
+          notes: notes || undefined,
+        });
+
+        setIsSubmitting(false);
+        const code = res?.data?.handoverCode || 'HND-' + Math.floor(10000 + Math.random() * 90000);
+        const statusText =
+          discrepancyRupees === 0 ? 'SUBMITTED (MATCHED)' : 'DISCREPANCY_FLAGGED';
+
+        // Persist handover record to local storage
+        try {
+          const rawH = await AsyncStorage.getItem('@shri_amudha_handovers');
+          const existingHandovers = rawH ? JSON.parse(rawH) : [];
+          existingHandovers.unshift({
+            id: code,
+            submittedCashRupees: totalSubmittedCashRupees,
+            expectedCashRupees: totalCollectedCashRupees,
+            discrepancyRupees,
+            denominations,
+            notes,
+            status: statusText,
+            timestamp: new Date().toISOString(),
+          });
+          await AsyncStorage.setItem('@shri_amudha_handovers', JSON.stringify(existingHandovers));
+        } catch (e) {
+          console.warn('Failed to persist handover locally:', e);
+        }
+
+        const successMsg = `Reference: ${code}\nStatus: ${statusText}\nSubmitted: ₹${totalSubmittedCashRupees.toLocaleString('en-IN')}\nSaved to database. Please hand physical cash over to Branch Manager.`;
+
+        if (typeof window !== 'undefined' && typeof window.alert === 'function' && typeof window.confirm === 'function') {
+          window.alert(`Handover Submitted!\n\n${successMsg}`);
+          router.back();
+        } else {
+          Alert.alert('Handover Submitted', successMsg, [
+            { text: 'Done', onPress: () => router.back() },
+          ]);
+        }
+      } catch (err: any) {
+        setIsSubmitting(false);
+        const errText = err?.message || 'Handover submission failed';
+        if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+          window.alert(`Error: ${errText}`);
+        } else {
+          Alert.alert('Error', errText);
+        }
+      }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (window.confirm(summaryText)) {
+        await executeSubmit();
+      }
+    } else {
+      Alert.alert('Confirm Cash Handover', summaryText, [
+        { text: 'Review', style: 'cancel' },
+        { text: 'Submit Handover', onPress: executeSubmit },
+      ]);
+    }
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      {/* Header */}
-      <View
-        style={{
-          paddingTop: 50,
-          paddingBottom: spacing[4],
-          paddingHorizontal: spacing[4],
-          backgroundColor: colors.surface,
-          borderBottomWidth: 1,
-          borderBottomColor: colors.border,
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <TouchableOpacity
-          onPress={() => router.back()}
-          style={{ width: 40, height: 40, justifyContent: 'center', alignItems: 'center' }}
-        >
-          <Ionicons name="arrow-back" size={24} color={colors.textPrimary} />
-        </TouchableOpacity>
-        <Text style={[typography.h3, { color: colors.textPrimary }]}>Daily Cash Handover</Text>
-        <View style={{ width: 40 }} />
-      </View>
+    <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
+      <Header
+        title="Daily Cash Handover"
+        subtitle="End-of-day branch denomination balancing"
+        onBack={() => router.back()}
+      />
 
-      <ScrollView contentContainerStyle={{ padding: spacing[4], paddingBottom: 100 }}>
-        {/* Today's Expected Collection Summary Card */}
-        <View
-          style={{
-            backgroundColor: colors.primaryLight,
-            borderRadius: radius.lg,
-            borderColor: colors.border,
-            borderWidth: 1,
-            padding: spacing[4],
-            marginBottom: spacing[4],
-          }}
-        >
-          <Text style={[typography.caption, { color: colors.textSecondary }]}>
-            TODAY'S FIELD COLLECTION (EXPECTED)
+      <ScrollView
+        contentContainerStyle={[styles.container, { paddingBottom: 125 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* System Summary Card - Graphite Metal Card */}
+        <Card variant="hero" style={styles.summaryCard}>
+          <Text style={[styles.summaryCaption, { color: '#A1A1A6' }]}>
+            SYSTEM EXPECTED CASH (TODAY'S COLLECTIONS)
           </Text>
-          <Text style={{ fontSize: 28, fontWeight: 'bold', color: colors.textPrimary, marginVertical: 4 }}>
-            ₹{totalCollectedCashRupees.toLocaleString('en-IN')}{' '}
-            <Text style={{ fontSize: 14, fontWeight: 'normal', color: colors.textSecondary }}>Cash</Text>
+          <Text style={[styles.summaryHeroAmount, { color: '#FFFFFF' }]}>
+            ₹{totalCollectedCashRupees.toLocaleString('en-IN')}.00
           </Text>
-          <Text style={{ fontSize: 13, color: colors.textSecondary }}>
-            + ₹{totalCollectedUpiRupees.toLocaleString('en-IN')} UPI directly settled to branch account
+          <Text style={[styles.summarySubText, { color: '#A1A1A6' }]}>
+            Online / UPI: ₹{totalCollectedUpiRupees.toLocaleString('en-IN')}.00 (Settled directly to bank)
           </Text>
+        </Card>
+
+        {/* Currency Denominations Counter Header with Auto-Split */}
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing[2], marginTop: spacing[3] }}>
+          <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginBottom: 0 }]}>
+            ENTER NOTE COUNTS
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <TouchableOpacity
+              onPress={handleAutoReconcile}
+              activeOpacity={0.7}
+              style={{
+                backgroundColor: colors.primarySoft,
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 6,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                borderWidth: 1,
+                borderColor: colors.primary,
+              }}
+            >
+              <Ionicons name="flash" size={13} color={colors.primary} />
+              <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>
+                Auto-Split ₹{totalCollectedCashRupees.toLocaleString('en-IN')}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleResetCounts}
+              activeOpacity={0.7}
+              style={{
+                backgroundColor: colors.surfaceMuted,
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderRadius: 6,
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '600', color: colors.textSecondary }}>
+                Reset
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Denomination Counter Section */}
-        <Text style={[typography.h3, { color: colors.textPrimary, marginBottom: spacing[2] }]}>
-          Cash Count by Denomination
-        </Text>
-
         {[
-          { label: '₹2,000 Notes', key: 'note2000', multiplier: 2000 },
-          { label: '₹500 Notes', key: 'note500', multiplier: 500 },
-          { label: '₹200 Notes', key: 'note200', multiplier: 200 },
-          { label: '₹100 Notes', key: 'note100', multiplier: 100 },
-          { label: '₹50 Notes', key: 'note50', multiplier: 50 },
-          { label: '₹20 Notes', key: 'note20', multiplier: 20 },
-          { label: '₹10 Notes', key: 'note10', multiplier: 10 },
-          { label: 'Coins (₹)', key: 'coins', multiplier: 1 },
+          { key: 'note500', label: '₹500 Notes', mult: 500 },
+          { key: 'note200', label: '₹200 Notes', mult: 200 },
+          { key: 'note100', label: '₹100 Notes', mult: 100 },
+          { key: 'note50', label: '₹50 Notes', mult: 50 },
+          { key: 'note20', label: '₹20 Notes', mult: 20 },
+          { key: 'note10', label: '₹10 Notes', mult: 10 },
+          { key: 'coins', label: 'Coins & Small Change', mult: 1 },
         ].map((item) => {
-          const count = parseInt(counts[item.key as keyof typeof counts], 10) || 0;
-          const subtotal = count * item.multiplier;
+          const val = counts[item.key as keyof typeof counts];
+          const subtotal = (parseInt(val, 10) || 0) * item.mult;
 
           return (
             <View
               key={item.key}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                backgroundColor: colors.surface,
-                borderWidth: 1,
-                borderColor: colors.border,
-                borderRadius: radius.md,
-                padding: spacing[3],
-                marginBottom: spacing[2],
-              }}
+              style={[
+                styles.denomRow,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
             >
-              <Text style={{ flex: 2, fontWeight: '600', color: colors.textPrimary }}>{item.label}</Text>
+              <Text style={[styles.denomLabel, { color: colors.charcoal }]}>{item.label}</Text>
               <TextInput
-                value={counts[item.key as keyof typeof counts]}
-                onChangeText={(v) => updateCount(item.key as keyof typeof counts, v)}
+                style={[
+                  styles.denomInput,
+                  {
+                    backgroundColor: colors.surfaceMuted,
+                    borderColor: colors.border,
+                    color: colors.charcoal,
+                  },
+                ]}
+                value={val}
+                onChangeText={(text) => updateCount(item.key as keyof typeof counts, text)}
                 keyboardType="number-pad"
                 placeholder="0"
-                style={{
-                  flex: 1,
-                  borderWidth: 1,
-                  borderColor: colors.border,
-                  borderRadius: radius.sm,
-                  paddingHorizontal: spacing[2],
-                  paddingVertical: 4,
-                  textAlign: 'center',
-                  fontSize: 16,
-                  backgroundColor: colors.background,
-                }}
+                placeholderTextColor={colors.textDisabled}
               />
-              <Text
-                style={{
-                  flex: 2,
-                  textAlign: 'right',
-                  fontWeight: 'bold',
-                  color: subtotal > 0 ? colors.textPrimary : colors.textSecondary,
-                }}
-              >
+              <Text style={[styles.denomSubtotal, { color: colors.charcoal }]}>
                 ₹{subtotal.toLocaleString('en-IN')}
               </Text>
             </View>
@@ -193,78 +320,173 @@ export default function CashHandoverScreen() {
 
         {/* Reconciliation Status Card */}
         <View
-          style={{
-            backgroundColor:
-              discrepancyRupees === 0
-                ? colors.primarySoftest
-                : discrepancyRupees < 0
-                ? '#FEE2E2'
-                : '#FEF3C7',
-            borderWidth: 1,
-            borderColor:
-              discrepancyRupees === 0
-                ? colors.success
-                : discrepancyRupees < 0
-                ? colors.danger
-                : colors.warning,
-            borderRadius: radius.lg,
-            padding: spacing[4],
-            marginTop: spacing[3],
-            marginBottom: spacing[4],
-          }}
+          style={[
+            styles.reconcileCard,
+            {
+              backgroundColor: colors.surface,
+              borderColor:
+                discrepancyRupees === 0
+                  ? colors.success
+                  : discrepancyRupees < 0
+                  ? colors.error
+                  : colors.warning,
+            },
+          ]}
         >
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Text style={{ fontSize: 16, fontWeight: 'bold', color: colors.textPrimary }}>
-              Total Counted:
-            </Text>
-            <Text style={{ fontSize: 20, fontWeight: 'bold', color: colors.textPrimary }}>
-              ₹{totalSubmittedCashRupees.toLocaleString('en-IN')}
+          <View style={styles.reconcileRow}>
+            <Text style={[styles.reconcileLabel, { color: colors.charcoal }]}>Physical Cash Total:</Text>
+            <Text style={[styles.reconcileAmount, { color: colors.charcoal }]}>
+              ₹{totalSubmittedCashRupees.toLocaleString('en-IN')}.00
             </Text>
           </View>
-
-          <View style={{ height: 1, backgroundColor: colors.border, marginVertical: spacing[2] }} />
-
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Text style={{ fontSize: 14, color: colors.textSecondary }}>Discrepancy:</Text>
+          <View style={[styles.reconcileDivider, { backgroundColor: colors.border }]} />
+          <View style={styles.reconcileRow}>
+            <Text style={[styles.reconcileSubLabel, { color: colors.textSecondary }]}>Reconciliation Result:</Text>
             <Text
-              style={{
-                fontSize: 16,
-                fontWeight: 'bold',
-                color:
-                  discrepancyRupees === 0
-                    ? colors.success
-                    : discrepancyRupees < 0
-                    ? colors.danger
-                    : colors.warning,
-              }}
+              style={[
+                styles.reconcileStatusText,
+                {
+                  color:
+                    discrepancyRupees === 0
+                      ? colors.success
+                      : discrepancyRupees < 0
+                      ? colors.error
+                      : colors.warning,
+                },
+              ]}
             >
               {discrepancyRupees === 0
-                ? '₹0 (Exact Match ✓)'
+                ? 'Exact Match (₹0)'
                 : discrepancyRupees < 0
-                ? `- ₹${Math.abs(discrepancyRupees)} (Shortage)`
-                : `+ ₹${discrepancyRupees} (Excess)`}
+                ? `Shortage: -₹${Math.abs(discrepancyRupees)}`
+                : `Excess: +₹${discrepancyRupees}`}
             </Text>
           </View>
         </View>
 
-        <Text style={[typography.label, { marginBottom: spacing[1] }]}>Notes / Remarks (Optional)</Text>
-        <TextInput
+        <Input
+          label="Notes / Remarks (Optional)"
           value={notes}
           onChangeText={setNotes}
-          placeholder="e.g. ₹500 note was slightly soiled but accepted"
-          style={{
-            borderWidth: 1,
-            borderColor: colors.border,
-            borderRadius: radius.md,
-            padding: spacing[3],
-            fontSize: 15,
-            backgroundColor: colors.surface,
-            marginBottom: spacing[4],
-          }}
+          placeholder="e.g. Verified and counted in presence of cashier"
         />
 
-        <Button title="Submit Cash Handover to Manager" onPress={handleSubmit} />
+        <Button
+          title={isSubmitting ? 'Submitting Handover...' : 'Submit Cash Handover to Manager'}
+          variant="primary"
+          size="lg"
+          loading={isSubmitting}
+          onPress={handleSubmit}
+          style={{ marginTop: spacing[4] }}
+        />
       </ScrollView>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+  },
+  container: {
+    padding: spacing[4],
+    paddingBottom: 110,
+  },
+  summaryCard: {
+    paddingVertical: spacing[5],
+    paddingHorizontal: spacing[5],
+    borderRadius: radii['2xl'],
+    marginBottom: spacing[4],
+  },
+  summaryCaption: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+  },
+  summaryHeroAmount: {
+    fontSize: 34,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.8,
+    marginVertical: spacing[2],
+  },
+  summarySubText: {
+    fontSize: 13,
+    lineHeight: 18,
+    marginTop: 2,
+  },
+  sectionTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    marginBottom: spacing[2],
+    paddingHorizontal: spacing[1],
+  },
+  denomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.lg,
+    paddingHorizontal: spacing[4],
+    paddingVertical: 10,
+    marginBottom: 8,
+  },
+  denomLabel: {
+    flex: 2,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  denomInput: {
+    flex: 1,
+    height: 38,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing[2],
+    textAlign: 'center',
+    fontSize: 15,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  denomSubtotal: {
+    flex: 2,
+    textAlign: 'right',
+    fontSize: 14.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  reconcileCard: {
+    borderWidth: 1,
+    borderRadius: radii.xl,
+    padding: spacing[4],
+    marginTop: spacing[3],
+    marginBottom: spacing[3],
+  },
+  reconcileRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  reconcileLabel: {
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  reconcileAmount: {
+    fontSize: 20,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.4,
+  },
+  reconcileDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginVertical: spacing[3],
+  },
+  reconcileSubLabel: {
+    fontSize: 13,
+    fontWeight: '400',
+  },
+  reconcileStatusText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+});

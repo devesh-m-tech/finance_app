@@ -1,12 +1,12 @@
 import React from 'react';
 import { View, StyleSheet, ViewStyle } from 'react-native';
-import { colors } from '@shared/theme/colors';
+import { useTheme } from '../features/theme/ThemeContext';
 import { radii, spacing } from '@shared/theme/spacing';
 
 export interface CardProps {
   children: React.ReactNode;
-  variant?: 'default' | 'gold' | 'silver' | 'hero';
-  style?: ViewStyle;
+  variant?: 'default' | 'gold' | 'silver' | 'hero' | 'graphite' | 'glass' | 'inset';
+  style?: ViewStyle | ViewStyle[];
 }
 
 export const Card: React.FC<CardProps> = ({
@@ -14,67 +14,85 @@ export const Card: React.FC<CardProps> = ({
   variant = 'default',
   style,
 }) => {
-  const getVariantStyle = () => {
+  const { colors, isDark } = useTheme();
+
+  const getVariantStyle = (): ViewStyle => {
     switch (variant) {
-      case 'gold':
-        return styles.goldCard;
-      case 'silver':
-        return styles.silverCard;
       case 'hero':
-        return styles.heroCard;
+      case 'graphite':
+        // Physical Graphite Metal Card
+        return {
+          backgroundColor: '#1B1C20',
+          borderColor: 'rgba(255, 255, 255, 0.12)',
+          borderWidth: StyleSheet.hairlineWidth,
+        };
+      case 'gold':
+        return {
+          backgroundColor: isDark ? '#1F1B12' : '#FFFFFF',
+          borderColor: isDark ? 'rgba(212, 175, 55, 0.40)' : 'rgba(212, 175, 55, 0.35)',
+          borderWidth: 1,
+        };
+      case 'silver':
+      case 'inset':
+        return {
+          backgroundColor: colors.surface,
+          borderColor: colors.separator,
+          borderWidth: StyleSheet.hairlineWidth,
+        };
+      case 'glass':
+        return {
+          backgroundColor: isDark ? 'rgba(28, 28, 30, 0.66)' : 'rgba(255, 255, 255, 0.72)',
+          borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.70)',
+          borderWidth: StyleSheet.hairlineWidth,
+        };
       case 'default':
       default:
-        return styles.defaultCard;
+        return {
+          backgroundColor: colors.surface,
+          borderColor: colors.separator,
+          borderWidth: StyleSheet.hairlineWidth,
+        };
     }
   };
 
-  return <View style={[styles.baseCard, getVariantStyle(), style]}>{children}</View>;
+  const isHero = variant === 'hero' || variant === 'graphite';
+
+  return (
+    <View
+      style={[
+        styles.baseCard,
+        getVariantStyle(),
+        {
+          shadowColor: '#000000',
+          shadowOpacity: isHero ? (isDark ? 0.45 : 0.16) : (isDark ? 0.25 : 0.04),
+          shadowOffset: isHero ? { width: 0, height: 8 } : { width: 0, height: 2 },
+          shadowRadius: isHero ? 24 : 8,
+          elevation: isHero ? 6 : 2,
+        },
+        style,
+      ]}
+    >
+      {/* Fine inner highlight on physical metal hero card */}
+      {isHero && <View style={styles.heroHighlight} />}
+      {children}
+    </View>
+  );
 };
 
 const styles = StyleSheet.create({
   baseCard: {
-    borderRadius: radii.lg, // 16px - 20px
-    padding: spacing[4],
+    borderRadius: radii['2xl'], // 24px Apple Squircle
+    padding: spacing[5],         // 20px padding
     marginVertical: spacing[2],
+    position: 'relative',
+    overflow: 'hidden',
   },
-  defaultCard: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border, // 1px border #F1E6B8
-    shadowColor: colors.primaryDeep,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 6,
-    elevation: 2,
-  },
-  goldCard: {
-    backgroundColor: colors.goldCardBg,
-    borderWidth: 1,
-    borderColor: colors.goldCardBorder,
-    shadowColor: colors.primaryDeep,
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  silverCard: {
-    backgroundColor: colors.silverCardBg,
-    borderWidth: 1,
-    borderColor: colors.silverCardBorder,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  heroCard: {
-    backgroundColor: colors.primaryLight,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    shadowColor: colors.primaryDark,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    elevation: 4,
+  heroHighlight: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
   },
 });

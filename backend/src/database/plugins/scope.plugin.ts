@@ -6,7 +6,7 @@ import { AuthenticatedUser } from '../../common/decorators/current-user.decorato
  */
 export function scopePlugin(schema: Schema) {
   // Method to apply user scope criteria to a query
-  schema.query.withScope = function (this: any, user: AuthenticatedUser) {
+  (schema.query as any).withScope = function (this: any, user: AuthenticatedUser) {
     if (!user || user.role === 'SUPER_ADMIN') {
       return this; // Super Admin sees all data
     }

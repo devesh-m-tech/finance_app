@@ -239,4 +239,127 @@ export class Money {
       remainingAmountPaise: unallocated, // Advance payment toward future installments
     };
   }
+
+  /**
+   * Bullet / Interest-Only Loan Calculation (e.g. Gold / Silver Pawn Loans).
+   * Interest is serviced periodically, full principal repaid at maturity.
+   */
+  static calculateBulletLoan(
+    principalPaise: number,
+    annualRatePercent: number,
+    tenureMonths: number
+  ): {
+    totalInterestPaise: number;
+    totalPayablePaise: number;
+    monthlyInterestPaise: number;
+    schedule: Array<{
+      installmentNo: number;
+      principalPaise: number;
+      interestPaise: number;
+      totalDuePaise: number;
+    }>;
+  } {
+    const monthlyRate = annualRatePercent / 12 / 100;
+    const monthlyInterestPaise = this.roundHalfUp(principalPaise * monthlyRate);
+    const schedule = [];
+
+    for (let i = 1; i <= tenureMonths; i++) {
+      const isLast = i === tenureMonths;
+      const principalPart = isLast ? principalPaise : 0;
+      schedule.push({
+        installmentNo: i,
+        principalPaise: principalPart,
+        interestPaise: monthlyInterestPaise,
+        totalDuePaise: principalPart + monthlyInterestPaise,
+      });
+    }
+
+    const totalInterestPaise = monthlyInterestPaise * tenureMonths;
+    return {
+      totalInterestPaise,
+      totalPayablePaise: principalPaise + totalInterestPaise,
+      monthlyInterestPaise,
+      schedule,
+    };
+  }
+
+  /**
+   * Calculates Next EMI Due prioritizing earliest overdue installment.
+   */
+  static calculateNextEmi(schedule: Array<any>, asOfDate: Date = new Date()) {
+    const today = new Date(asOfDate);
+    today.setHours(0, 0, 0, 0);
+
+    const nextItem = schedule.find((item) => item.paidPaise < item.totalDuePaise);
+    if (!nextItem) {
+      return {
+        installmentNo: null,
+        dueDate: null,
+        totalDuePaise: 0,
+        alreadyPaidPaise: 0,
+        remainingDuePaise: 0,
+        isOverdue: false,
+        daysOverdue: 0,
+        isSettled: true,
+        status: 'PAID',
+      };
+    }
+
+    const dueDate = new Date(nextItem.dueDate);
+    dueDate.setHours(0, 0, 0, 0);
+
+    const isOverdue = dueDate.getTime() < today.getTime();
+    const msPerDay = 1000 * 60 * 60 * 24;
+    const daysOverdue = isOverdue ? Math.floor((today.getTime() - dueDate.getTime()) / msPerDay) : 0;
+    const remainingDuePaise = Math.max(0, nextItem.totalDuePaise - nextItem.paidPaise);
+
+    return {
+      installmentNo: nextItem.installmentNo,
+      dueDate: nextItem.dueDate,
+      totalDuePaise: nextItem.totalDuePaise,
+      alreadyPaidPaise: nextItem.paidPaise,
+      remainingDuePaise,
+      isOverdue,
+      daysOverdue,
+      isSettled: false,
+      status: isOverdue
+        ? (nextItem.paidPaise > 0 ? 'PARTIAL' : 'OVERDUE')
+        : (nextItem.paidPaise > 0 ? 'PARTIAL' : 'PENDING'),
+    };
+  }
+
+  /**
+   * Derives Last EMI Paid from verified payment records.
+   */
+  static calculateLastEmi(payments: Array<any>) {
+    if (!payments || payments.length === 0) {
+      return {
+        amountPaise: 0,
+        hasPayments: false,
+        paymentDate: null,
+      };
+    }
+
+    const confirmed = payments
+      .filter((p) => p.status === 'CONFIRMED' || !p.status)
+      .sort((a, b) => new Date(b.paymentDate).getTime() - new Date(a.paymentDate).getTime());
+
+    if (confirmed.length === 0) {
+      return {
+        amountPaise: 0,
+        hasPayments: false,
+        paymentDate: null,
+      };
+    }
+
+    const latest = confirmed[0];
+    return {
+      paymentCode: latest.paymentCode,
+      receiptNo: latest.receiptNo,
+      paymentDate: latest.paymentDate,
+      amountPaise: latest.amountPaise,
+      paymentMode: latest.paymentMode,
+      hasPayments: true,
+    };
+  }
 }

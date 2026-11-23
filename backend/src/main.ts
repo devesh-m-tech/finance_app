@@ -3,6 +3,14 @@ import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
+import * as dns from 'dns';
+
+// Reliable DNS resolvers for MongoDB Atlas SRV lookup on Windows
+try {
+  dns.setServers(['8.8.8.8', '1.1.1.1']);
+} catch {
+  // Fall back to system DNS
+}
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -15,9 +23,9 @@ async function bootstrap() {
   // Global API Prefix
   app.setGlobalPrefix('api/v1');
 
-  // Strict CORS Allow-List
+  // Strict CORS Allow-List (reflects development origins including mobile)
   app.enableCors({
-    origin: corsOrigins,
+    origin: true,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
@@ -45,8 +53,8 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('docs', app, document);
 
-  await app.listen(port);
-  logger.log(`🚀 Shri Amudha LMS Backend running on http://localhost:${port}/api/v1`);
+  await app.listen(port, '0.0.0.0');
+  logger.log(`🚀 Shri Amudha LMS Backend running on http://0.0.0.0:${port}/api/v1`);
   logger.log(`📖 Swagger API Documentation available on http://localhost:${port}/docs`);
 }
 

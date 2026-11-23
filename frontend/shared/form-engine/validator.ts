@@ -89,3 +89,21 @@ export function validateFormField(
 
   return null;
 }
+
+export class CryptoUtil {
+  static validateAadhaarVerhoeff(aadhaar: string): boolean {
+    return validateVerhoeff(aadhaar);
+  }
+
+  static maskAadhaar(aadhaar: string): string {
+    const clean = aadhaar.replace(/\D/g, '');
+    if (clean.length !== 12) return 'XXXX-XXXX-XXXX';
+    return `XXXX-XXXX-${clean.slice(8)}`;
+  }
+
+  static maskPan(pan: string): string {
+    const clean = pan.trim().toUpperCase();
+    if (clean.length !== 10) return 'XXXXXXXXXX';
+    return `XXXXX${clean.slice(5, 9)}${clean.slice(9)}`;
+  }
+}

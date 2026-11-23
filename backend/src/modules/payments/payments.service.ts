@@ -15,6 +15,8 @@ import { TransactionHelper } from '../../database/transactions/transaction.helpe
 import { CounterService } from '../../database/counters/counter.service';
 import { Money } from '../../common/utils/money';
 import { ThermalPrinterHelper } from '../../common/utils/thermal-printer';
+import { SmsAdapter } from '../../integrations/sms/sms.adapter';
+import { WhatsAppAdapter } from '../../integrations/whatsapp/whatsapp.adapter';
 
 @Injectable()
 export class PaymentsService {
@@ -25,6 +27,8 @@ export class PaymentsService {
     @InjectModel(Customer.name) private customerModel: Model<CustomerDocument>,
     private transactionHelper: TransactionHelper,
     private counterService: CounterService,
+    private smsAdapter: SmsAdapter,
+    private whatsappAdapter: WhatsAppAdapter,
   ) {}
 
   async collectPayment(dto: CreatePaymentDto, user: any) {
@@ -172,6 +176,31 @@ export class PaymentsService {
         thermalTextPayload,
       });
       await receipt.save({ session });
+
+      // Automatically dispatch SMS and WhatsApp notifications
+      const amountRupees = (dto.amountPaise / 100).toFixed(2);
+      const remainingRupees = (remainingBalancePaise / 100).toFixed(2);
+
+      this.smsAdapter
+        .sendPaymentReceiptSms({
+          mobile: customer.mobile,
+          customerName: customer.fullName,
+          receiptNo,
+          amountRupees,
+          remainingBalanceRupees: remainingRupees,
+        })
+        .catch(() => {});
+
+      this.whatsappAdapter
+        .sendReceiptMessage({
+          mobile: customer.mobile,
+          customerName: customer.fullName,
+          receiptNo,
+          amountRupees,
+          remainingBalanceRupees: remainingRupees,
+          thermalText: thermalTextPayload,
+        })
+        .catch(() => {});
 
       return {
         payment,

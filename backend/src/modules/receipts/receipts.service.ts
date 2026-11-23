@@ -43,7 +43,7 @@ export class ReceiptsService {
     };
   }
 
-  async findOne(id: string): Promise<Receipt> {
+  async findOne(id: string): Promise<ReceiptDocument> {
     const receipt = await this.receiptModel.findOne({ _id: id });
     if (!receipt) {
       throw new NotFoundException(`Receipt ${id} not found`);

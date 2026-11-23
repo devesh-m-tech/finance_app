@@ -7,6 +7,8 @@ export type PaymentDocument = Payment & Document;
 export enum PaymentMode {
   CASH = 'CASH',
   UPI = 'UPI',
+  GPAY = 'GPAY',
+  PHONEPE = 'PHONEPE',
   BANK_TRANSFER = 'BANK_TRANSFER',
 }
 

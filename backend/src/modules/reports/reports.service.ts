@@ -153,4 +153,154 @@ export class ReportsService {
           : 0,
     }));
   }
+
+  /**
+   * Generates a comprehensive summary report across all loan types
+   * (Daily, Weekly, Monthly, Two Wheeler, Four Wheeler, Gold, Silver, Personal, Business, Property).
+   */
+  async getAllLoanTypesReport(branchId?: string) {
+    const filter: any = { isDeleted: false };
+    if (branchId) filter.branchId = new Types.ObjectId(branchId);
+
+    const loans = await this.loanModel.find(filter).exec();
+
+    const categories = [
+      'DAILY',
+      'WEEKLY',
+      'MONTHLY',
+      'TWO_WHEELER',
+      'FOUR_WHEELER',
+      'METAL', // Gold
+      'SILVER',
+      'PERSONAL',
+      'BUSINESS',
+      'PROPERTY',
+    ];
+
+    const typeBreakdown: Record<string, {
+      category: string;
+      label: string;
+      totalLoans: number;
+      activeLoans: number;
+      closedLoans: number;
+      overdueLoans: number;
+      disbursedPaise: number;
+      outstandingPrincipalPaise: number;
+      outstandingInterestPaise: number;
+      outstandingPenaltyPaise: number;
+      totalOutstandingPaise: number;
+      totalCollectedPaise: number;
+      collectionEfficiencyPercent: number;
+    }> = {};
+
+    const categoryLabels: Record<string, string> = {
+      DAILY: 'Daily Loan',
+      WEEKLY: 'Weekly Loan',
+      MONTHLY: 'Monthly Loan',
+      TWO_WHEELER: 'Two Wheeler Loan',
+      FOUR_WHEELER: 'Four Wheeler Loan',
+      METAL: 'Gold Loan',
+      SILVER: 'Silver Loan',
+      PERSONAL: 'Personal Loan',
+      BUSINESS: 'Business Loan',
+      PROPERTY: 'Property Loan',
+    };
+
+    for (const cat of categories) {
+      typeBreakdown[cat] = {
+        category: cat,
+        label: categoryLabels[cat] || cat,
+        totalLoans: 0,
+        activeLoans: 0,
+        closedLoans: 0,
+        overdueLoans: 0,
+        disbursedPaise: 0,
+        outstandingPrincipalPaise: 0,
+        outstandingInterestPaise: 0,
+        outstandingPenaltyPaise: 0,
+        totalOutstandingPaise: 0,
+        totalCollectedPaise: 0,
+        collectionEfficiencyPercent: 0,
+      };
+    }
+
+    let grandTotalLoans = 0;
+    let grandDisbursedPaise = 0;
+    let grandOutstandingPaise = 0;
+    let grandCollectedPaise = 0;
+
+    for (const loan of loans) {
+      const cat = loan.loanType || 'DAILY';
+      if (!typeBreakdown[cat]) {
+        typeBreakdown[cat] = {
+          category: cat,
+          label: categoryLabels[cat] || cat,
+          totalLoans: 0,
+          activeLoans: 0,
+          closedLoans: 0,
+          overdueLoans: 0,
+          disbursedPaise: 0,
+          outstandingPrincipalPaise: 0,
+          outstandingInterestPaise: 0,
+          outstandingPenaltyPaise: 0,
+          totalOutstandingPaise: 0,
+          totalCollectedPaise: 0,
+          collectionEfficiencyPercent: 0,
+        };
+      }
+
+      const item = typeBreakdown[cat];
+      item.totalLoans++;
+      grandTotalLoans++;
+
+      if (loan.status === LoanStatus.ACTIVE || loan.status === LoanStatus.DISBURSED) {
+        item.activeLoans++;
+      } else if (loan.status === LoanStatus.CLOSED) {
+        item.closedLoans++;
+      } else if (loan.status === LoanStatus.OVERDUE) {
+        item.overdueLoans++;
+      }
+
+      item.disbursedPaise += loan.principalPaise || 0;
+      grandDisbursedPaise += loan.principalPaise || 0;
+
+      item.outstandingPrincipalPaise += loan.outstandingPrincipalPaise || 0;
+      item.outstandingInterestPaise += loan.outstandingInterestPaise || 0;
+      item.outstandingPenaltyPaise += loan.outstandingPenaltyPaise || 0;
+
+      const outstanding =
+        (loan.outstandingPrincipalPaise || 0) +
+        (loan.outstandingInterestPaise || 0) +
+        (loan.outstandingPenaltyPaise || 0);
+
+      item.totalOutstandingPaise += outstanding;
+      grandOutstandingPaise += outstanding;
+
+      item.totalCollectedPaise += loan.totalPaidPaise || 0;
+      grandCollectedPaise += loan.totalPaidPaise || 0;
+    }
+
+    // Compute efficiency percentages
+    for (const key of Object.keys(typeBreakdown)) {
+      const item = typeBreakdown[key];
+      const totalDue = item.disbursedPaise;
+      item.collectionEfficiencyPercent =
+        totalDue > 0 ? Number(((item.totalCollectedPaise / totalDue) * 100).toFixed(2)) : 0;
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      summary: {
+        totalLoans: grandTotalLoans,
+        totalDisbursedPaise: grandDisbursedPaise,
+        totalOutstandingPaise: grandOutstandingPaise,
+        totalCollectedPaise: grandCollectedPaise,
+        overallEfficiencyPercent:
+          grandDisbursedPaise > 0
+            ? Number(((grandCollectedPaise / grandDisbursedPaise) * 100).toFixed(2))
+            : 0,
+      },
+      byLoanType: Object.values(typeBreakdown),
+    };
+  }
 }

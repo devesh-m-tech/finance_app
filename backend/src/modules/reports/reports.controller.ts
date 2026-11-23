@@ -33,4 +33,12 @@ export class ReportsController {
     const branchId = user.roles?.includes('SUPER_ADMIN') ? undefined : user.branchId;
     return this.reportsService.getRoutePerformance(branchId);
   }
+
+  @Get('all-loan-types')
+  @RequirePermission('reports:read')
+  @ApiOperation({ summary: 'Generate comprehensive performance and recovery report across all loan types' })
+  getAllLoanTypesReport(@CurrentUser() user: any) {
+    const branchId = user.roles?.includes('SUPER_ADMIN') ? undefined : user.branchId;
+    return this.reportsService.getAllLoanTypesReport(branchId);
+  }
 }

@@ -25,7 +25,7 @@ export class RoutesService {
       .exec();
   }
 
-  async findOne(id: string): Promise<Route> {
+  async findOne(id: string): Promise<RouteDocument> {
     const route = await this.routeModel
       .findOne({ _id: id, isDeleted: false })
       .populate('assignedAgentId', 'fullName employeeCode mobile')

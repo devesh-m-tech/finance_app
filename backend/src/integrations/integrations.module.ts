@@ -4,6 +4,7 @@ import { KycAdapter } from './kyc/kyc.adapter';
 import { SmsAdapter } from './sms/sms.adapter';
 import { WhatsAppAdapter } from './whatsapp/whatsapp.adapter';
 import { FingerprintAdapter } from './fingerprint/fingerprint.adapter';
+import { EmailAdapter } from './email/email.adapter';
 
 @Global()
 @Module({
@@ -13,6 +14,7 @@ import { FingerprintAdapter } from './fingerprint/fingerprint.adapter';
     SmsAdapter,
     WhatsAppAdapter,
     FingerprintAdapter,
+    EmailAdapter,
   ],
   exports: [
     CibilAdapter,
@@ -20,6 +22,7 @@ import { FingerprintAdapter } from './fingerprint/fingerprint.adapter';
     SmsAdapter,
     WhatsAppAdapter,
     FingerprintAdapter,
+    EmailAdapter,
   ],
 })
 export class IntegrationsModule {}

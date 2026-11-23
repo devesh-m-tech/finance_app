@@ -51,40 +51,45 @@ export class PermissionsService {
       };
     }
 
-    // 3. For Manager, evaluate manager restrictions
+    // 3. For Manager, evaluate manager restrictions and enforce strict denial of P&L & user management
     let restrictionsDoc: any = null;
-    if (roleName === 'MANAGER' && managerId) {
-      restrictionsDoc = await this.restrictionModel.findOne({ managerId }).exec();
+    if (roleName === 'MANAGER') {
+      // Hard enforce that Manager never receives P&L or salesperson creation access
+      rolePerms = rolePerms.filter((p) => p !== 'pnl:read' && p !== 'users:salespersons');
 
-      if (restrictionsDoc) {
-        // Filter out blocked actions and blocked modules
-        const blockedSet = new Set<string>(restrictionsDoc.blockedActions || []);
+      if (managerId) {
+        restrictionsDoc = await this.restrictionModel.findOne({ managerId }).exec();
 
-        rolePerms = rolePerms.filter((perm) => {
-          if (blockedSet.has(perm)) return false;
+        if (restrictionsDoc) {
+          // Filter out blocked actions and blocked modules
+          const blockedSet = new Set<string>(restrictionsDoc.blockedActions || []);
 
-          const [moduleName] = perm.split(':');
-          if (
-            restrictionsDoc.blockedModules &&
-            restrictionsDoc.blockedModules.includes(moduleName)
-          ) {
-            return false;
-          }
+          rolePerms = rolePerms.filter((perm) => {
+            if (blockedSet.has(perm)) return false;
 
-          if (restrictionsDoc.blockedLoanTypes && restrictionsDoc.blockedLoanTypes.length > 0) {
-            for (const blockedType of restrictionsDoc.blockedLoanTypes) {
-              if (perm.startsWith(`loans.${blockedType}`)) {
-                return false;
+            const [moduleName] = perm.split(':');
+            if (
+              restrictionsDoc.blockedModules &&
+              restrictionsDoc.blockedModules.includes(moduleName)
+            ) {
+              return false;
+            }
+
+            if (restrictionsDoc.blockedLoanTypes && restrictionsDoc.blockedLoanTypes.length > 0) {
+              for (const blockedType of restrictionsDoc.blockedLoanTypes) {
+                if (perm.startsWith(`loans.${blockedType}`)) {
+                  return false;
+                }
               }
             }
-          }
 
-          return true;
-        });
+            return true;
+          });
+        }
       }
     }
 
-    // 4. Salesperson is strictly capped to allowed two workflows
+    // 4. Salesperson is strictly capped to allowed field workflows
     if (roleName === 'SALESPERSON') {
       rolePerms = DEFAULT_ROLE_PERMISSIONS.SALESPERSON;
     }

@@ -5,10 +5,18 @@ import {
 import { PermissionsGuard } from '../src/common/guards/permissions.guard';
 import { Reflector } from '@nestjs/core';
 import { ExecutionContext, HttpException, HttpStatus } from '@nestjs/common';
+import { IS_PUBLIC_KEY } from '../src/common/decorators/public.decorator';
 
 describe('RBAC Matrix & Security Boundaries', () => {
   let guard: PermissionsGuard;
   let reflector: Reflector;
+
+  const mockPermission = (perm: string) => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockImplementation((key: any) => {
+      if (key === IS_PUBLIC_KEY) return false;
+      return perm;
+    });
+  };
 
   beforeEach(() => {
     reflector = new Reflector();
@@ -41,10 +49,11 @@ describe('RBAC Matrix & Security Boundaries', () => {
       expect(managerPerms).toContain('customers:create');
       expect(managerPerms).toContain('loans.daily:approve');
       expect(managerPerms).toContain('loans.metal:approve');
-      expect(managerPerms).toContain('pnl:read');
       expect(managerPerms).toContain('reports:read');
 
       // Protected actions that Manager must NEVER have
+      expect(managerPerms).not.toContain('pnl:read');
+      expect(managerPerms).not.toContain('users:salespersons');
       expect(managerPerms).not.toContain('loans:override');
       expect(managerPerms).not.toContain('users:managers');
       expect(managerPerms).not.toContain('restrictions:manage');
@@ -77,7 +86,7 @@ describe('RBAC Matrix & Security Boundaries', () => {
 
   describe('PermissionsGuard Enforcement & Deny-Wins', () => {
     it('should grant access to SUPER_ADMIN without restrictions', () => {
-      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue('pnl:read');
+      mockPermission('pnl:read');
 
       const user = {
         role: 'SUPER_ADMIN',
@@ -88,8 +97,8 @@ describe('RBAC Matrix & Security Boundaries', () => {
       expect(guard.canActivate(context)).toBe(true);
     });
 
-    it('should allow unrestricted MANAGER to view P&L', () => {
-      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue('pnl:read');
+    it('should strictly block MANAGER from viewing P&L with HTTP 403', () => {
+      mockPermission('pnl:read');
 
       const user = {
         role: 'MANAGER',
@@ -98,11 +107,18 @@ describe('RBAC Matrix & Security Boundaries', () => {
       };
 
       const context = createMockContext(user);
-      expect(guard.canActivate(context)).toBe(true);
+      expect(() => guard.canActivate(context)).toThrow(HttpException);
+
+      try {
+        guard.canActivate(context);
+      } catch (err: any) {
+        expect(err.getStatus()).toBe(HttpStatus.FORBIDDEN);
+        expect(err.getResponse().requiredPermission).toBe('pnl:read');
+      }
     });
 
     it('should block P&L-restricted MANAGER with HTTP 403 (Deny-Wins)', () => {
-      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue('pnl:read');
+      mockPermission('pnl:read');
 
       const user = {
         role: 'MANAGER',
@@ -124,7 +140,7 @@ describe('RBAC Matrix & Security Boundaries', () => {
     });
 
     it('should block SALESPERSON from loan creation with HTTP 403', () => {
-      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue('loans.daily:create');
+      mockPermission('loans.daily:create');
 
       const user = {
         role: 'SALESPERSON',
@@ -142,7 +158,7 @@ describe('RBAC Matrix & Security Boundaries', () => {
     });
 
     it('should allow SALESPERSON to collect cash and record visits', () => {
-      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue('collections:collect');
+      mockPermission('collections:collect');
 
       const user = {
         role: 'SALESPERSON',

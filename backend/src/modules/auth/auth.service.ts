@@ -2,6 +2,7 @@ import {
   Injectable,
   UnauthorizedException,
   BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -12,10 +13,16 @@ import { User } from '../users/user.schema';
 import { PermissionsService } from '../permissions/permissions.service';
 
 export interface LoginDto {
-  username: string;
+  username?: string;
+  email?: string;
   password?: string;
   pin?: string;
   deviceId?: string;
+}
+
+export interface ActivateAccountDto {
+  token: string;
+  newPassword: string;
 }
 
 @Injectable()
@@ -28,13 +35,27 @@ export class AuthService {
   ) {}
 
   async login(dto: LoginDto) {
+    const identifier = (dto.username || dto.email || '').toLowerCase().trim();
+    if (!identifier) {
+      throw new BadRequestException('Username or email is required for login');
+    }
+
     const user = await this.userModel
-      .findOne({ username: dto.username.toLowerCase(), deletedAt: null })
+      .findOne({
+        $or: [{ username: identifier }, { email: identifier }],
+        deletedAt: null,
+      })
       .populate('branchId', 'name code city')
       .exec();
 
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException('Invalid credentials or inactive account');
+    if (!user) {
+      throw new UnauthorizedException('Invalid credentials');
+    }
+
+    if (!user.isActive) {
+      throw new UnauthorizedException(
+        'Your account has been deactivated. Please contact the Super Admin.'
+      );
     }
 
     if (dto.password) {
@@ -68,8 +89,9 @@ export class AuthService {
     const payload = {
       sub: user._id.toString(),
       username: user.username,
+      email: user.email,
       role: user.role,
-      branchId: user.branchId?._id?.toString() || null,
+      branchId: (user.branchId as any)?._id?.toString() || user.branchId?.toString() || null,
       permissionsVersion: user.permissionsVersion,
     };
 
@@ -89,6 +111,7 @@ export class AuthService {
       user: {
         id: user._id.toString(),
         username: user.username,
+        email: user.email,
         fullName: user.fullName,
         mobile: user.mobile,
         role: user.role,
@@ -100,6 +123,66 @@ export class AuthService {
     };
   }
 
+  /**
+   * Secure account activation:
+   * Salesperson sets their password using the activation token received in the invitation email.
+   */
+  async activateAccount(dto: ActivateAccountDto) {
+    if (!dto.token || !dto.newPassword) {
+      throw new BadRequestException('Activation token and new password are required.');
+    }
+
+    if (dto.newPassword.length < 6) {
+      throw new BadRequestException('Password must be at least 6 characters.');
+    }
+
+    const user = await this.userModel.findOne({
+      activationToken: dto.token,
+      deletedAt: null,
+    }).exec();
+
+    if (!user) {
+      throw new NotFoundException('Invalid or expired activation link.');
+    }
+
+    if (user.activationExpiresAt && user.activationExpiresAt < new Date()) {
+      throw new BadRequestException('This activation link has expired. Please ask Super Admin to resend an invite.');
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    user.passwordHash = await bcrypt.hash(dto.newPassword, salt);
+    user.isEmailVerified = true;
+    user.isActive = true;
+    user.activationToken = undefined;
+    user.activationExpiresAt = undefined;
+    user.permissionsVersion += 1;
+
+    await user.save();
+
+    return {
+      success: true,
+      email: user.email,
+      fullName: user.fullName,
+      role: user.role,
+      message: 'Account activated successfully! You can now log into the application with your registered email and password.',
+    };
+  }
+
+  /**
+   * Logs out user and invalidates active JWT sessions.
+   */
+  async logout(userId: string) {
+    const user = await this.userModel.findById(userId).exec();
+    if (user) {
+      user.permissionsVersion += 1; // Invalidates active access tokens
+      await user.save();
+    }
+    return {
+      success: true,
+      message: 'Successfully logged out.',
+    };
+  }
+
   async refreshToken(refreshToken: string) {
     try {
       const payload = this.jwtService.verify(refreshToken, {
@@ -108,12 +191,13 @@ export class AuthService {
 
       const user = await this.userModel.findById(payload.sub).exec();
       if (!user || !user.isActive || user.deletedAt) {
-        throw new UnauthorizedException('User account no longer valid');
+        throw new UnauthorizedException('User account no longer valid or deactivated');
       }
 
       const newPayload = {
         sub: user._id.toString(),
         username: user.username,
+        email: user.email,
         role: user.role,
         branchId: user.branchId?.toString() || null,
         permissionsVersion: user.permissionsVersion,

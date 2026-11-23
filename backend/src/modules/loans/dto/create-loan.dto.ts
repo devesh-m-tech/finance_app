@@ -109,6 +109,64 @@ export class MetalCollateralDto {
   appraiserName: string;
 }
 
+export class BusinessDetailsDto {
+  @IsString()
+  @IsNotEmpty()
+  businessName: string;
+
+  @IsString()
+  @IsNotEmpty()
+  businessType: string;
+
+  @IsString()
+  @IsOptional()
+  gstin?: string;
+
+  @IsNumber()
+  @Min(0)
+  annualTurnoverPaise: number;
+
+  @IsEnum(['OWNED', 'RENTED'])
+  premiseOwnership: string;
+
+  @IsString()
+  @IsOptional()
+  tradeLicenseNumber?: string;
+}
+
+export class PropertyCollateralDto {
+  @IsEnum(['RESIDENTIAL', 'COMMERCIAL', 'AGRICULTURAL', 'VACANT_PLOT'])
+  propertyType: string;
+
+  @IsString()
+  @IsNotEmpty()
+  surveyNumber: string;
+
+  @IsString()
+  @IsOptional()
+  khataNumber?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  propertyAddress: string;
+
+  @IsNumber()
+  @Min(100)
+  marketValuationPaise: number;
+
+  @IsString()
+  @IsOptional()
+  deedType?: string;
+
+  @IsString()
+  @IsOptional()
+  encumbranceCertificateNumber?: string;
+
+  @IsString()
+  @IsOptional()
+  registrationOffice?: string;
+}
+
 export class PreviewLoanDto {
   @IsEnum(LoanType)
   loanType: LoanType;
@@ -158,6 +216,64 @@ export class CreateLoanDto extends PreviewLoanDto {
   @Type(() => MetalCollateralDto)
   @IsOptional()
   metalCollateral?: MetalCollateralDto;
+
+  @ValidateNested()
+  @Type(() => BusinessDetailsDto)
+  @IsOptional()
+  businessDetails?: BusinessDetailsDto;
+
+  @ValidateNested()
+  @Type(() => PropertyCollateralDto)
+  @IsOptional()
+  propertyCollateral?: PropertyCollateralDto;
+
+  @IsEnum(['FIXED_DAILY', 'PERCENTAGE_MONTHLY'])
+  @IsOptional()
+  penaltyType?: 'FIXED_DAILY' | 'PERCENTAGE_MONTHLY';
+
+  @IsNumber()
+  @IsOptional()
+  penaltyValue?: number;
+
+  @IsNumber()
+  @IsOptional()
+  gracePeriodDays?: number;
+
+  @IsOptional()
+  noGst?: boolean;
+
+  @IsString()
+  @IsOptional()
+  notes?: string;
+}
+
+export class UpdateLoanDto {
+  @IsString()
+  @IsOptional()
+  assignedRouteId?: string;
+
+  @IsString()
+  @IsOptional()
+  assignedTo?: string;
+
+  @IsString()
+  @IsOptional()
+  notes?: string;
+
+  @IsEnum(['FIXED_DAILY', 'PERCENTAGE_MONTHLY'])
+  @IsOptional()
+  penaltyType?: 'FIXED_DAILY' | 'PERCENTAGE_MONTHLY';
+
+  @IsNumber()
+  @IsOptional()
+  penaltyValue?: number;
+
+  @IsNumber()
+  @IsOptional()
+  gracePeriodDays?: number;
+
+  @IsOptional()
+  noGst?: boolean;
 }
 
 export class ApproveLoanDto {
