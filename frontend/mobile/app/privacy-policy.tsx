@@ -14,6 +14,7 @@ import { Header } from '../components/Header';
 import { Card } from '../components/Card';
 import { Badge } from '../components/Badge';
 import { useTheme } from '../features/theme/ThemeContext';
+import { useLanguage } from '../features/i18n/LanguageContext';
 import { spacing, radii } from '@shared/theme/spacing';
 
 type PolicyTab = 'privacy' | 'terms' | 'dpdp';
@@ -21,18 +22,19 @@ type PolicyTab = 'privacy' | 'terms' | 'dpdp';
 export default function PrivacyPolicyScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<PolicyTab>('privacy');
 
   const tabs: Array<{ key: PolicyTab; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
-    { key: 'privacy', label: 'Privacy Policy', icon: 'shield-checkmark-outline' },
-    { key: 'terms', label: 'Terms of Service', icon: 'document-text-outline' },
-    { key: 'dpdp', label: 'DPDP & RBI Compliance', icon: 'lock-closed-outline' },
+    { key: 'privacy', label: t('privacy.privacyTab'), icon: 'shield-checkmark-outline' },
+    { key: 'terms', label: t('privacy.termsTab'), icon: 'document-text-outline' },
+    { key: 'dpdp', label: t('privacy.dpdpTab'), icon: 'lock-closed-outline' },
   ];
 
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title="Legal & Compliance"
+        title={t('privacy.title')}
         onBack={() => router.back()}
       />
 

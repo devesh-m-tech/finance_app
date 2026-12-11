@@ -83,11 +83,11 @@ export const Button: React.FC<ButtonProps> = ({
       default:
         return {
           backgroundColor: colors.primary,
-          shadowColor: colors.primary,
-          shadowOffset: { width: 0, height: 4 },
-          shadowOpacity: isDark ? 0.40 : 0.24,
-          shadowRadius: 10,
-          elevation: 3,
+          shadowColor: '#000000',
+          shadowOffset: { width: 0, height: 3 },
+          shadowOpacity: isDark ? 0.32 : 0.12,
+          shadowRadius: 8,
+          elevation: 2,
         };
     }
   };

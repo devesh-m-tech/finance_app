@@ -3,6 +3,7 @@ import { Stack, useRouter, useSegments } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from '../features/auth/AuthContext';
 import { ThemeProvider, useTheme } from '../features/theme/ThemeContext';
+import { LanguageProvider } from '../features/i18n/LanguageContext';
 import { Platform, View, StyleSheet, useWindowDimensions } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { AnimatedSplashScreen } from '../components/AnimatedSplashScreen';
@@ -67,6 +68,13 @@ function ThemedAppShell() {
             }}
           />
           <Stack.Screen
+            name="expenses"
+            options={{
+              headerShown: false,
+              presentation: 'card',
+            }}
+          />
+          <Stack.Screen
             name="loans"
             options={{
               headerShown: false,
@@ -122,9 +130,11 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <ThemeProvider>
-        <AuthProvider>
-          <ThemedAppShell />
-        </AuthProvider>
+        <LanguageProvider>
+          <AuthProvider>
+            <ThemedAppShell />
+          </AuthProvider>
+        </LanguageProvider>
       </ThemeProvider>
     </SafeAreaProvider>
   );

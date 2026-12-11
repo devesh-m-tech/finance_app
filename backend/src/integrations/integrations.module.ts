@@ -5,6 +5,7 @@ import { SmsAdapter } from './sms/sms.adapter';
 import { WhatsAppAdapter } from './whatsapp/whatsapp.adapter';
 import { FingerprintAdapter } from './fingerprint/fingerprint.adapter';
 import { EmailAdapter } from './email/email.adapter';
+import { CashfreePgAdapter } from './cashfree-pg/cashfree-pg.adapter';
 
 @Global()
 @Module({
@@ -15,6 +16,7 @@ import { EmailAdapter } from './email/email.adapter';
     WhatsAppAdapter,
     FingerprintAdapter,
     EmailAdapter,
+    CashfreePgAdapter,
   ],
   exports: [
     CibilAdapter,
@@ -23,6 +25,7 @@ import { EmailAdapter } from './email/email.adapter';
     WhatsAppAdapter,
     FingerprintAdapter,
     EmailAdapter,
+    CashfreePgAdapter,
   ],
 })
 export class IntegrationsModule {}

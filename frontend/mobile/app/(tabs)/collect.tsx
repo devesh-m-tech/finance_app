@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,8 @@ import {
   Modal,
   Linking,
   TextInput,
+  Image,
+  AppState,
 } from 'react-native';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -17,8 +19,10 @@ import { Card } from '../../components/Card';
 import { Button } from '../../components/Button';
 import { Input } from '../../components/Input';
 import { Badge } from '../../components/Badge';
+import { ThermalPrintModal, PrintJobData } from '../../components/ThermalPrintModal';
 import { useAuth, getGreetingName } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
 import { spacing, radii } from '@shared/theme/spacing';
 import { CustomerStore, Customer } from '../../features/customers/customerStore';
 
@@ -26,6 +30,7 @@ export default function CollectScreen() {
   const router = useRouter();
   const { user, api } = useAuth();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
   const params = useLocalSearchParams<{
     customerId?: string;
     customerName?: string;
@@ -38,9 +43,98 @@ export default function CollectScreen() {
   const [borrowerSearch, setBorrowerSearch] = useState('');
 
   const [amountRupees, setAmountRupees] = useState('500');
-  const [paymentMode, setPaymentMode] = useState<'CASH' | 'GPAY' | 'UPI'>('CASH');
+  const [paymentMode, setPaymentMode] = useState<'CASH' | 'GPAY' | 'PHONEPE' | 'UPI'>('CASH');
+  const [autoSendChannel, setAutoSendChannel] = useState<'WHATSAPP' | 'SMS' | 'OFF'>('WHATSAPP');
   const [referenceNo, setReferenceNo] = useState('');
   const [issuedReceipt, setIssuedReceipt] = useState<any | null>(null);
+  const [printJob, setPrintJob] = useState<PrintJobData | null>(null);
+  const [cfQrLoading, setCfQrLoading] = useState(false);
+  const [cfCheckingStatus, setCfCheckingStatus] = useState(false);
+  const [qrModalVisible, setQrModalVisible] = useState(false);
+  const [cfLinkData, setCfLinkData] = useState<{
+    linkId: string;
+    linkUrl: string;
+    linkQrcode?: string;
+    status: string;
+    amount: number;
+  } | null>(null);
+
+  const handleGenerateCashfreeQr = async () => {
+    const amt = parseFloat(amountRupees || '0');
+    if (!activeCustomer || !amt || amt <= 0) {
+      Alert.alert('Amount Required', 'Select borrower and enter a valid collection amount first.');
+      return;
+    }
+    setCfQrLoading(true);
+    try {
+      const res = await api.post<any>('/payments/cashfree/qr-link', {
+        amountRupees: amt,
+        customerName: activeCustomer.name,
+        customerPhone: activeCustomer.mobile,
+        purpose: `${activeCustomer.loanType || 'Loan'} Installment (${activeCustomer.customerCode})`,
+      });
+      const payload = res?.data || res;
+      if (payload?.linkUrl) {
+        setCfLinkData({
+          linkId: payload.linkId,
+          linkUrl: payload.linkUrl,
+          linkQrcode: payload.linkQrcode,
+          status: payload.status || 'ACTIVE',
+          amount: payload.amount || amt,
+        });
+        setQrModalVisible(true);
+      } else {
+        Alert.alert('Cashfree Notice', payload?.message || 'Could not generate link.');
+      }
+    } catch (err: any) {
+      Alert.alert('Cashfree PG Error', err?.message || 'Make sure backend is connected & logged in.');
+    } finally {
+      setCfQrLoading(false);
+    }
+  };
+
+  const checkCashfreeStatus = useCallback(async (silent = false) => {
+    if (!cfLinkData?.linkId) return;
+    if (!silent) setCfCheckingStatus(true);
+    try {
+      const res = await api.get<any>(`/payments/cashfree/link-status/${cfLinkData.linkId}`);
+      const payload = res?.data || res;
+      const nextStatus = payload?.status || cfLinkData.status;
+      setCfLinkData((prev) => (prev ? { ...prev, status: nextStatus } : prev));
+      if (nextStatus === 'PAID') {
+        const utr = payload?.utrOrPaymentId || cfLinkData.linkId;
+        setReferenceNo(utr);
+        setQrModalVisible(false);
+        Alert.alert(
+          'UPI Payment Verified ✓',
+          `Cashfree confirmed ₹${cfLinkData.amount} PAID!\nUTR Ref auto-filled: ${utr}\nTap "Confirm & Issue Receipt" to finalize.`
+        );
+      } else if (!silent) {
+        Alert.alert('Payment Pending', `Current Cashfree Status: ${nextStatus}.\nAsk borrower to scan QR or open the Pay Link first.`);
+      }
+    } catch (err: any) {
+      if (!silent) {
+        Alert.alert('Status Check Error', err?.message || 'Could not check Cashfree status.');
+      }
+    } finally {
+      if (!silent) setCfCheckingStatus(false);
+    }
+  }, [cfLinkData]);
+
+  const handleCheckCashfreeStatus = () => checkCashfreeStatus(false);
+
+  const appStateRef = useRef(AppState.currentState);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      const prev = appStateRef.current;
+      const wasBackground = typeof prev === 'string' && /inactive|background/.test(prev);
+      appStateRef.current = nextState;
+      if (wasBackground && nextState === 'active' && cfLinkData?.linkId && cfLinkData.status !== 'PAID') {
+        checkCashfreeStatus(true);
+      }
+    });
+    return () => sub.remove();
+  }, [cfLinkData, checkCashfreeStatus]);
 
   // Load latest customers directly from live backend MongoDB API
   const loadCustomers = useCallback(async () => {
@@ -50,15 +144,15 @@ export default function CollectScreen() {
       const match = list.find((c) => c.id === params.customerId);
       if (match) {
         setSelectedCustomerId(match.id);
-        const def = (match.duePaise > 0 ? match.duePaise : match.installmentAmountPaise || 50000) / 100;
-        setAmountRupees(String(def));
+        const def = (match.duePaise > 0 ? match.duePaise : match.installmentAmountPaise || 0) / 100;
+        setAmountRupees(def > 0 ? String(def) : '');
         return;
       }
     }
     if (list.length > 0 && !selectedCustomerId) {
       setSelectedCustomerId(list[0].id);
-      const def = (list[0].duePaise > 0 ? list[0].duePaise : list[0].installmentAmountPaise || 50000) / 100;
-      setAmountRupees(String(def));
+      const def = (list[0].duePaise > 0 ? list[0].duePaise : list[0].installmentAmountPaise || 0) / 100;
+      setAmountRupees(def > 0 ? String(def) : '');
     }
   }, [params.customerId, selectedCustomerId, api]);
 
@@ -74,8 +168,8 @@ export default function CollectScreen() {
 
   const handleSelectCustomer = (cust: Customer) => {
     setSelectedCustomerId(cust.id);
-    const def = (cust.duePaise > 0 ? cust.duePaise : cust.installmentAmountPaise || 50000) / 100;
-    setAmountRupees(String(def));
+    const def = (cust.duePaise > 0 ? cust.duePaise : cust.installmentAmountPaise || 0) / 100;
+    setAmountRupees(def > 0 ? String(def) : '');
     setPickerModalVisible(false);
     setBorrowerSearch('');
   };
@@ -113,7 +207,7 @@ export default function CollectScreen() {
     unallocated -= penaltyPaid;
 
     // 2. Settle Interest
-    const standardInst = activeCustomer.installmentAmountPaise || 50000;
+    const standardInst = activeCustomer.installmentAmountPaise || amountPaise || 1;
     const interestPerInst = activeCustomer.interestDuePaise || Math.round(standardInst * 0.24);
     const installmentsRatio = Math.max(1, Math.round(amountPaise / standardInst));
     const maxInterest = interestPerInst * installmentsRatio;
@@ -186,7 +280,7 @@ export default function CollectScreen() {
         prev.map((c) => (c.id === updatedCustomer.id ? updatedCustomer : c))
       );
 
-      setIssuedReceipt({
+      const issuedObj = {
         receiptNo: transaction.receiptNo,
         customerName: activeCustomer.name,
         customerCode: activeCustomer.customerCode,
@@ -206,7 +300,15 @@ export default function CollectScreen() {
         collectedBy: collectorName,
         branchName,
         date: transaction.collectedAt,
-      });
+      };
+      setIssuedReceipt(issuedObj);
+
+      // Automatically dispatch receipt notification via selected channel (WhatsApp / SMS)
+      if (autoSendChannel === 'WHATSAPP') {
+        handleShareWhatsApp(issuedObj);
+      } else if (autoSendChannel === 'SMS') {
+        handleSendSms(issuedObj);
+      }
     } catch (err: any) {
       const msg = err?.message || 'Payment recording failed';
       if (typeof window !== 'undefined' && window.alert) {
@@ -271,7 +373,7 @@ _Thank you for your timely repayment!_`;
 
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
-      <Header title="Collect" subtitle="Cashier & Instant Receipt" />
+      <Header title={t('collect.title')} subtitle={t('collect.subtitle')} />
       <ScrollView
         contentContainerStyle={[styles.container, { paddingBottom: 110 }]}
         showsVerticalScrollIndicator={false}
@@ -283,7 +385,7 @@ _Thank you for your timely repayment!_`;
               <Ionicons name="checkmark" size={32} color={colors.success} />
             </View>
             <Text style={[styles.receiptHeader, { color: colors.charcoal }]}>
-              Payment Recorded
+              {t('collect.paymentRecorded')}
             </Text>
             <Text style={[styles.receiptNo, { color: colors.primary }]}>
               {issuedReceipt.receiptNo}
@@ -294,77 +396,90 @@ _Thank you for your timely repayment!_`;
 
             <View style={[styles.metaBox, { backgroundColor: isDark ? colors.surfaceElevated : colors.surface2, borderColor: colors.border }]}>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Borrower</Text>
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.borrower')}</Text>
                 <Text style={[styles.metaVal, { color: colors.charcoal }]}>
                   {issuedReceipt.customerName} ({issuedReceipt.customerCode})
                 </Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Loan Account</Text>
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.loanAccount')}</Text>
                 <Text style={[styles.metaVal, { color: colors.charcoal }]}>{issuedReceipt.loanType}</Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Previous Balance</Text>
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.previousBalance')}</Text>
                 <Text style={[styles.metaVal, { color: colors.textSecondary }]}>
                   ₹{(issuedReceipt.previousBalancePaise / 100).toLocaleString('en-IN')}.00
                 </Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Amount Collected</Text>
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.amountCollected')}</Text>
                 <Text style={[styles.metaVal, { color: colors.charcoal, fontWeight: '700' }]}>
                   -₹{parseFloat(issuedReceipt.amount).toLocaleString('en-IN')}.00
                 </Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Principal Allocation</Text>
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.principalAlloc')}</Text>
                 <Text style={[styles.metaVal, { color: colors.success, fontWeight: '600' }]}>
                   ₹{(issuedReceipt.principalPaidPaise / 100).toFixed(2)}
                 </Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Interest Allocation</Text>
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.interestAlloc')}</Text>
                 <Text style={[styles.metaVal, { color: colors.primary, fontWeight: '600' }]}>
                   ₹{(issuedReceipt.interestPaidPaise / 100).toFixed(2)}
                 </Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomColor: colors.separator }]}>
                 <Text style={[styles.metaLabel, { color: colors.primary, fontWeight: '600' }]}>
-                  Remaining Balance
+                  {t('collect.remainingBalance')}
                 </Text>
                 <Text style={[styles.metaVal, { color: colors.primary, fontWeight: '700', fontSize: 14 }]}>
                   ₹{(issuedReceipt.balanceAfterPaise / 100).toLocaleString('en-IN')}.00
                 </Text>
               </View>
               <View style={[styles.receiptMetaRow, { borderBottomWidth: 0 }]}>
-                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>Ledger Status</Text>
-                <Badge label="Synchronized" variant="success" />
+                <Text style={[styles.metaLabel, { color: colors.textSecondary }]}>{t('collect.ledgerStatus')}</Text>
+                <Badge label={t('collect.synchronized')} variant="success" />
               </View>
             </View>
 
             <View style={styles.receiptActions}>
               <Button
-                title="Print Slip"
+                title={t('collect.printSlip')}
                 variant="primary"
                 icon={<Ionicons name="print" size={16} color="#FFFFFF" />}
                 onPress={() => {
-                  const msg = `Transmitting ESC/POS payload for ${issuedReceipt.receiptNo} to paired Bluetooth thermal printer...`;
-                  if (typeof window !== 'undefined' && window.alert) {
-                    window.alert(msg);
-                  } else {
-                    Alert.alert('Printing', msg);
-                  }
+                  setPrintJob({
+                    title: t('collect.paymentRecorded'),
+                    subtitle: issuedReceipt.branchName || 'Main Branch • 58mm Slip',
+                    referenceNo: issuedReceipt.receiptNo,
+                    dateText: issuedReceipt.date,
+                    highlightLabel: t('collect.amountCollected'),
+                    highlightAmount: `₹${parseFloat(issuedReceipt.amount).toLocaleString('en-IN')}.00`,
+                    printerType: 'THERMAL',
+                    rows: [
+                      { label: t('collect.borrower'), value: `${issuedReceipt.customerName} (${issuedReceipt.customerCode})`, bold: true },
+                      { label: t('collect.loanAccount'), value: issuedReceipt.loanType },
+                      { label: t('collect.paymentMethodLabel'), value: `${issuedReceipt.mode}${issuedReceipt.referenceNo ? ` (${issuedReceipt.referenceNo})` : ''}` },
+                      { label: t('collect.previousBalance'), value: `₹${(issuedReceipt.previousBalancePaise / 100).toLocaleString('en-IN')}.00` },
+                      { label: t('collect.principalAlloc'), value: `₹${(issuedReceipt.principalPaidPaise / 100).toFixed(2)}` },
+                      { label: t('collect.interestAlloc'), value: `₹${(issuedReceipt.interestPaidPaise / 100).toFixed(2)}` },
+                      { label: t('collect.remainingBalance'), value: `₹${(issuedReceipt.balanceAfterPaise / 100).toLocaleString('en-IN')}.00`, bold: true },
+                      { label: t('collect.collectorLabel'), value: issuedReceipt.collectedBy },
+                    ],
+                  });
                 }}
                 style={{ flex: 1 }}
               />
               <Button
-                title="WhatsApp"
+                title={t('collect.whatsapp')}
                 variant="secondary"
                 icon={<Ionicons name="logo-whatsapp" size={16} color="#25D366" />}
                 onPress={() => handleShareWhatsApp(issuedReceipt)}
                 style={{ flex: 1 }}
               />
               <Button
-                title="SMS"
+                title={t('collect.sms')}
                 variant="outline"
                 icon={<Ionicons name="chatbubble-outline" size={16} color={colors.primary} />}
                 onPress={() => handleSendSms(issuedReceipt)}
@@ -373,7 +488,7 @@ _Thank you for your timely repayment!_`;
             </View>
 
             <Button
-              title="View Customer Passbook"
+              title={t('collect.viewPassbook')}
               variant="outline"
               size="md"
               icon={<Ionicons name="book-outline" size={16} color={colors.primary} />}
@@ -387,7 +502,7 @@ _Thank you for your timely repayment!_`;
             />
 
             <Button
-              title="Collect Next Installment"
+              title={t('collect.collectNext')}
               variant="secondary"
               size="sm"
               onPress={() => setIssuedReceipt(null)}
@@ -414,15 +529,15 @@ _Thank you for your timely repayment!_`;
               <View style={{ flex: 1, marginLeft: 12 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Text style={[styles.officerLabel, { color: colors.textSecondary }]}>
-                    COLLECTOR
+                    {t('collect.collectorLabel')}
                   </Text>
-                  <Badge label={user?.role || 'FIELD AGENT'} variant="primary" />
+                  <Badge label={user?.role ? t(`roles.${user.role}`) : t('roles.SALESPERSON')} variant="primary" />
                 </View>
                 <Text style={[styles.officerName, { color: colors.charcoal }]}>
                   {user?.fullName || user?.username || 'Authorized Officer'}
                 </Text>
                 <Text style={[styles.officerBranch, { color: colors.textSecondary }]}>
-                  {user?.branch?.name || 'Main Branch - Coimbatore'}
+                  {user?.branch?.name || t('profile.mainBranch')}
                 </Text>
               </View>
             </View>
@@ -439,12 +554,12 @@ _Thank you for your timely repayment!_`;
             >
               <View style={styles.borrowerHeaderRow}>
                 <View style={{ flex: 1, paddingRight: spacing[2] }}>
-                  <Text style={[styles.label, { color: colors.textSecondary }]}>BORROWER</Text>
+                  <Text style={[styles.label, { color: colors.textSecondary }]}>{t('collect.borrowerLabel')}</Text>
                   <Text style={[styles.customerName, { color: colors.charcoal }]}>
-                    {activeCustomer?.name || 'Select Borrower'}
+                    {activeCustomer?.name || t('collect.selectBorrower')}
                   </Text>
                   <Text style={[styles.customerMeta, { color: colors.textSecondary }]}>
-                    Code: {activeCustomer?.customerCode} • {activeCustomer?.mobile}
+                    {t('home.code')}: {activeCustomer?.customerCode} • {activeCustomer?.mobile}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -460,7 +575,7 @@ _Thank you for your timely repayment!_`;
                   accessibilityRole="button"
                   accessibilityLabel="Change selected borrower"
                 >
-                  <Text style={[styles.changeBtnText, { color: colors.primary }]}>Change</Text>
+                  <Text style={[styles.changeBtnText, { color: colors.primary }]}>{t('collect.changeBtn')}</Text>
                 </TouchableOpacity>
               </View>
 
@@ -468,16 +583,16 @@ _Thank you for your timely repayment!_`;
               <View style={[styles.hairlineDivider, { backgroundColor: colors.separator }]} />
 
               <View style={styles.loanDetailRow}>
-                <Text style={[styles.loanLabel, { color: colors.textSecondary }]}>LOAN ACCOUNT</Text>
+                <Text style={[styles.loanLabel, { color: colors.textSecondary }]}>{t('collect.loanAccountLabel')}</Text>
                 <Text style={[styles.loanVal, { color: colors.charcoal }]}>
-                  {activeCustomer?.loanType || 'Daily Micro Loan'}
+                  {activeCustomer?.loanType || 'No Active Loan'}
                 </Text>
               </View>
 
               <View style={[styles.hairlineDivider, { backgroundColor: colors.separator }]} />
 
               <View style={styles.loanDetailRow}>
-                <Text style={[styles.loanLabel, { color: colors.textSecondary }]}>OUTSTANDING</Text>
+                <Text style={[styles.loanLabel, { color: colors.textSecondary }]}>{t('collect.outstandingLabel')}</Text>
                 <Text style={[styles.loanVal, { color: colors.charcoal, fontWeight: '700' }]}>
                   ₹{((activeCustomer?.outstandingPrincipalPaise || 0) / 100).toLocaleString('en-IN')}.00
                 </Text>
@@ -486,12 +601,12 @@ _Thank you for your timely repayment!_`;
               <View style={[styles.hairlineDivider, { backgroundColor: colors.separator }]} />
 
               <View style={styles.loanDetailRow}>
-                <Text style={[styles.loanLabel, { color: colors.textSecondary }]}>INSTALLMENT</Text>
+                <Text style={[styles.loanLabel, { color: colors.textSecondary }]}>{t('collect.installmentLabel')}</Text>
                 <Text style={[styles.loanVal, { color: colors.charcoal, fontWeight: '600' }]}>
-                  ₹{((activeCustomer?.installmentAmountPaise || 50000) / 100).toLocaleString('en-IN')}.00{' '}
+                  ₹{((activeCustomer?.installmentAmountPaise || 0) / 100).toLocaleString('en-IN')}.00{' '}
                   {activeCustomer?.duePaise > 0
-                    ? `(₹${((activeCustomer?.duePaise || 0) / 100).toLocaleString('en-IN')} Due Today)`
-                    : '(Settled)'}
+                    ? `(₹${((activeCustomer?.duePaise || 0) / 100).toLocaleString('en-IN')} ${t('clients.dueToday')})`
+                    : `(${t('clients.settled')})`}
                 </Text>
               </View>
             </View>
@@ -507,7 +622,7 @@ _Thank you for your timely repayment!_`;
               ]}
             >
               <Text style={[styles.cashierHeroLabel, { color: colors.textSecondary }]}>
-                COLLECTION AMOUNT
+                {t('collect.collectionAmountLabel')}
               </Text>
 
               <View style={styles.heroAmountRow}>
@@ -558,7 +673,7 @@ _Thank you for your timely repayment!_`;
 
               {/* Payment Mode Apple Segmented Selector */}
               <Text style={[styles.inputLabel, { color: colors.textSecondary, marginTop: spacing[3] }]}>
-                PAYMENT METHOD
+                {t('collect.paymentMethodLabel')}
               </Text>
               <View
                 style={[
@@ -568,8 +683,9 @@ _Thank you for your timely repayment!_`;
                   },
                 ]}
               >
-                {(['CASH', 'GPAY', 'UPI'] as const).map((m) => {
+                {(['CASH', 'GPAY', 'PHONEPE', 'UPI'] as const).map((m) => {
                   const isModeActive = paymentMode === m;
+                  const label = m === 'PHONEPE' ? 'PhonePe' : m === 'GPAY' ? 'GPay' : m;
                   return (
                     <TouchableOpacity
                       key={m}
@@ -585,7 +701,7 @@ _Thank you for your timely repayment!_`;
                       ]}
                       onPress={() => setPaymentMode(m)}
                       accessibilityRole="button"
-                      accessibilityLabel={`Pay with ${m}`}
+                      accessibilityLabel={`Pay with ${label}`}
                     >
                       <Text
                         style={[
@@ -596,7 +712,59 @@ _Thank you for your timely repayment!_`;
                           },
                         ]}
                       >
-                        {m}
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* Auto-Send Receipt via WhatsApp / SMS */}
+              <Text style={[styles.inputLabel, { color: colors.textSecondary, marginTop: spacing[3] }]}>
+                AUTO-SEND RECEIPT ALERT
+              </Text>
+              <View
+                style={[
+                  styles.modeRow,
+                  {
+                    backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : '#E5E5EA',
+                  },
+                ]}
+              >
+                {(
+                  [
+                    { id: 'WHATSAPP', label: 'Auto WhatsApp' },
+                    { id: 'SMS', label: 'Auto SMS' },
+                    { id: 'OFF', label: 'Manual' },
+                  ] as const
+                ).map((ch) => {
+                  const active = autoSendChannel === ch.id;
+                  return (
+                    <TouchableOpacity
+                      key={ch.id}
+                      style={[
+                        styles.modeButton,
+                        active && [
+                          styles.modeButtonActive,
+                          {
+                            backgroundColor: colors.surface,
+                            shadowColor: '#000000',
+                          },
+                        ],
+                      ]}
+                      onPress={() => setAutoSendChannel(ch.id)}
+                    >
+                      <Text
+                        style={[
+                          styles.modeText,
+                          {
+                            color: active ? colors.primary : colors.textSecondary,
+                            fontWeight: active ? '700' : '500',
+                            fontSize: 12,
+                          },
+                        ]}
+                      >
+                        {ch.label}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -604,12 +772,31 @@ _Thank you for your timely repayment!_`;
               </View>
 
               {paymentMode !== 'CASH' && (
-                <View style={{ marginTop: spacing[3] }}>
+                <View style={{ marginTop: spacing[3], gap: spacing[2] }}>
+                  <Button
+                    title={cfQrLoading ? 'Generating Live QR...' : 'Generate Live Cashfree UPI QR & Pay Link'}
+                    size="sm"
+                    variant="secondary"
+                    icon={<Ionicons name="qr-code-outline" size={16} color={colors.primary} />}
+                    loading={cfQrLoading}
+                    onPress={handleGenerateCashfreeQr}
+                  />
+                  {cfLinkData && (
+                    <TouchableOpacity
+                      onPress={() => setQrModalVisible(true)}
+                      style={{ padding: 8, borderRadius: 8, backgroundColor: isDark ? 'rgba(212,175,55,0.12)' : '#F8FAFC', borderWidth: 1, borderColor: colors.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+                    >
+                      <Text style={{ fontSize: 11.5, color: colors.charcoal, fontWeight: '600' }}>
+                        Cashfree Link ({cfLinkData.status}): {cfLinkData.linkId}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: colors.primary, fontWeight: '700' }}>Open QR →</Text>
+                    </TouchableOpacity>
+                  )}
                   <Input
-                    label="UPI / Transaction Reference Number (UTR)"
+                    label={t('collect.utrLabel')}
                     value={referenceNo}
                     onChangeText={setReferenceNo}
-                    placeholder="e.g. 428919241029"
+                    placeholder="e.g. 428919241029 (Auto-filled on QR Pay)"
                   />
                 </View>
               )}
@@ -626,7 +813,7 @@ _Thank you for your timely repayment!_`;
               >
                 <View style={styles.calcPreviewRow}>
                   <Text style={[styles.calcPreviewLabel, { color: colors.textSecondary }]}>
-                    Previous Balance
+                    {t('collect.previousBalance')}
                   </Text>
                   <Text style={[styles.calcPreviewVal, { color: colors.charcoal }]}>
                     ₹{(liveCalculation.previousBalancePaise / 100).toLocaleString('en-IN')}.00
@@ -635,7 +822,7 @@ _Thank you for your timely repayment!_`;
 
                 <View style={styles.calcPreviewRow}>
                   <Text style={[styles.calcPreviewLabel, { color: colors.primary, fontWeight: '600' }]}>
-                    Paying Now
+                    {t('collect.payingNow')}
                   </Text>
                   <Text style={[styles.calcPreviewVal, { color: colors.primary, fontWeight: '700' }]}>
                     −₹{(liveCalculation.payingPaise / 100).toLocaleString('en-IN')}.00
@@ -654,7 +841,7 @@ _Thank you for your timely repayment!_`;
                   ]}
                 >
                   <Text style={[styles.calcPreviewLabel, { color: colors.charcoal, fontWeight: '700' }]}>
-                    Remaining Balance
+                    {t('collect.remainingBalance')}
                   </Text>
                   <Text style={[styles.calcPreviewVal, { color: colors.charcoal, fontWeight: '800', fontSize: 16 }]}>
                     ₹{(liveCalculation.estimatedRemainingBalancePaise / 100).toLocaleString('en-IN')}.00
@@ -674,21 +861,21 @@ _Thank you for your timely repayment!_`;
                   ]}
                 >
                   <View style={styles.waterfallCol}>
-                    <Text style={[styles.waterfallLabel, { color: colors.textSecondary }]}>Penalty</Text>
+                    <Text style={[styles.waterfallLabel, { color: colors.textSecondary }]}>{t('collect.penalty')}</Text>
                     <Text style={[styles.waterfallVal, { color: colors.charcoal }]}>
                       ₹{(allocation.penaltyPaidPaise / 100).toFixed(2)}
                     </Text>
                   </View>
                   <View style={[styles.waterfallColDivider, { backgroundColor: colors.separator }]} />
                   <View style={styles.waterfallCol}>
-                    <Text style={[styles.waterfallLabel, { color: colors.textSecondary }]}>Interest</Text>
+                    <Text style={[styles.waterfallLabel, { color: colors.textSecondary }]}>{t('collect.interest')}</Text>
                     <Text style={[styles.waterfallVal, { color: colors.primary }]}>
                       ₹{(allocation.interestPaidPaise / 100).toFixed(2)}
                     </Text>
                   </View>
                   <View style={[styles.waterfallColDivider, { backgroundColor: colors.separator }]} />
                   <View style={styles.waterfallCol}>
-                    <Text style={[styles.waterfallLabel, { color: colors.textSecondary }]}>Principal</Text>
+                    <Text style={[styles.waterfallLabel, { color: colors.textSecondary }]}>{t('collect.principal')}</Text>
                     <Text style={[styles.waterfallVal, { color: colors.success }]}>
                       ₹{(allocation.principalPaidPaise / 100).toFixed(2)}
                     </Text>
@@ -698,7 +885,7 @@ _Thank you for your timely repayment!_`;
 
               {/* Primary 52px Action CTA Button */}
               <Button
-                title="Confirm & Issue Receipt"
+                title={t('collect.confirmIssue')}
                 variant="primary"
                 size="lg"
                 onPress={handleCollect}
@@ -728,7 +915,7 @@ _Thank you for your timely repayment!_`;
             </View>
 
             <View style={[styles.modalHeader, { borderBottomColor: colors.separator }]}>
-              <Text style={[styles.modalTitle, { color: colors.charcoal }]}>Select Borrower</Text>
+              <Text style={[styles.modalTitle, { color: colors.charcoal }]}>{t('collect.chooseBorrowerModal')}</Text>
               <TouchableOpacity onPress={() => setPickerModalVisible(false)} style={styles.closeBtn}>
                 <Ionicons name="close" size={22} color={colors.charcoal} />
               </TouchableOpacity>
@@ -739,7 +926,7 @@ _Thank you for your timely repayment!_`;
               <TextInput
                 value={borrowerSearch}
                 onChangeText={setBorrowerSearch}
-                placeholder="Search name, phone, loan..."
+                placeholder={t('collect.searchBorrowerPlaceholder')}
                 placeholderTextColor={colors.textTertiary}
                 style={[styles.modalSearchInput, { color: colors.charcoal }]}
               />
@@ -748,7 +935,7 @@ _Thank you for your timely repayment!_`;
             <ScrollView style={{ maxHeight: 380, marginTop: 10 }} showsVerticalScrollIndicator={false}>
               {filteredModalCustomers.length === 0 ? (
                 <Text style={{ textAlign: 'center', color: colors.textSecondary, padding: 20 }}>
-                  No borrowers match your search.
+                  {t('clients.emptyTitle')}
                 </Text>
               ) : (
                 filteredModalCustomers.map((cust) => (
@@ -771,7 +958,7 @@ _Thank you for your timely repayment!_`;
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
                       <Text style={[styles.pickerDue, { color: colors.charcoal }]}>
-                        ₹{((cust.duePaise || 50000) / 100).toLocaleString('en-IN')}
+                        ₹{((cust.duePaise || 0) / 100).toLocaleString('en-IN')}
                       </Text>
                       <Badge
                         label={cust.duePaise > 0 ? 'Due' : 'Settled'}
@@ -785,6 +972,79 @@ _Thank you for your timely repayment!_`;
           </View>
         </View>
       </Modal>
+
+      {/* Cashfree Live UPI QR & Payment Link Modal */}
+      <Modal
+        visible={qrModalVisible && !!cfLinkData}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setQrModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: colors.surface }]}>
+            <View style={[styles.modalHeader, { borderBottomColor: colors.separator }]}>
+              <View>
+                <Text style={[styles.modalTitle, { color: colors.charcoal }]}>Live Cashfree UPI QR</Text>
+                <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
+                  {activeCustomer?.name} • ₹{cfLinkData?.amount?.toLocaleString('en-IN')} • Status: {cfLinkData?.status}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setQrModalVisible(false)} style={styles.closeBtn}>
+                <Ionicons name="close" size={20} color={colors.charcoal} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ alignItems: 'center', paddingVertical: spacing[4] }}>
+              {cfLinkData?.linkQrcode ? (
+                <View style={{ padding: 12, backgroundColor: '#FFFFFF', borderRadius: 16, borderWidth: 1, borderColor: colors.border }}>
+                  <Image source={{ uri: cfLinkData.linkQrcode }} style={{ width: 210, height: 210 }} resizeMode="contain" />
+                </View>
+              ) : null}
+              <Text style={{ fontSize: 11.5, color: colors.primary, marginTop: spacing[2], fontWeight: '600' }} numberOfLines={1}>
+                {cfLinkData?.linkUrl}
+              </Text>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: spacing[3] }}>
+              <Button
+                title="Open Pay Link"
+                size="sm"
+                variant="outline"
+                onPress={() => cfLinkData?.linkUrl && Linking.openURL(cfLinkData.linkUrl)}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Send WhatsApp"
+                size="sm"
+                variant="secondary"
+                icon={<Ionicons name="logo-whatsapp" size={14} color="#25D366" />}
+                onPress={() => {
+                  if (!cfLinkData || !activeCustomer) return;
+                  const raw = (activeCustomer.mobile || '').replace(/\D/g, '').slice(-10);
+                  const txt = encodeURIComponent(
+                    `Vanakkam ${activeCustomer.name}, please pay ₹${cfLinkData.amount} for Shri Amudha Small Finance using this secure UPI link: ${cfLinkData.linkUrl}`
+                  );
+                  Linking.openURL(`https://wa.me/91${raw}?text=${txt}`);
+                }}
+                style={{ flex: 1 }}
+              />
+            </View>
+
+            <Button
+              title={cfCheckingStatus ? 'Checking Status...' : 'Check Paid Status & Auto-Fill UTR'}
+              variant="primary"
+              loading={cfCheckingStatus}
+              onPress={handleCheckCashfreeStatus}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      <ThermalPrintModal
+        visible={!!printJob}
+        job={printJob}
+        onClose={() => setPrintJob(null)}
+      />
     </View>
   );
 }

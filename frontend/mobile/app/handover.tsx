@@ -15,8 +15,11 @@ import { Header } from '../components/Header';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
+import { Badge } from '../components/Badge';
+import { OfflineSyncQueue } from '../db/sync-queue';
 import { useTheme } from '../features/theme/ThemeContext';
 import { useAuth } from '../features/auth/AuthContext';
+import { useLanguage } from '../features/i18n/LanguageContext';
 import { CustomerStore } from '../features/customers/customerStore';
 import { spacing, radii } from '@shared/theme/spacing';
 
@@ -24,11 +27,23 @@ export default function CashHandoverScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
   const { api } = useAuth();
+  const { t } = useLanguage();
 
   // Live today's collection summary from customer store / backend
   const [totalCollectedCashRupees, setTotalCollectedCashRupees] = useState(0);
   const [totalCollectedUpiRupees, setTotalCollectedUpiRupees] = useState(0);
+  const [handoverHistory, setHandoverHistory] = useState<any[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const loadHandoverHistory = useCallback(async () => {
+    try {
+      const rawH = await AsyncStorage.getItem('@shri_amudha_handovers');
+      const parsed = rawH ? JSON.parse(rawH) : [];
+      if (Array.isArray(parsed)) setHandoverHistory(parsed);
+    } catch {
+      // ignore storage read error
+    }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
@@ -43,12 +58,13 @@ export default function CashHandoverScreen() {
         } catch (err) {
           console.warn('Live /handover summary fetch error:', err);
         }
+        if (mounted) await loadHandoverHistory();
       };
       fetchSummary();
       return () => {
         mounted = false;
       };
-    }, [api])
+    }, [api, loadHandoverHistory])
   );
 
   // Denominations count initialized clean to 0
@@ -140,6 +156,18 @@ export default function CashHandoverScreen() {
         coins: parseInt(counts.coins, 10) || 0,
       };
 
+      const persistHandoverLocally = async (record: any) => {
+        try {
+          const rawH = await AsyncStorage.getItem('@shri_amudha_handovers');
+          const existingHandovers = rawH ? JSON.parse(rawH) : [];
+          existingHandovers.unshift(record);
+          await AsyncStorage.setItem('@shri_amudha_handovers', JSON.stringify(existingHandovers));
+          setHandoverHistory(existingHandovers);
+        } catch (e) {
+          console.warn('Failed to persist handover locally:', e);
+        }
+      };
+
       setIsSubmitting(true);
       try {
         const res = await api.post<any>('/handover/submit', {
@@ -152,24 +180,17 @@ export default function CashHandoverScreen() {
         const statusText =
           discrepancyRupees === 0 ? 'SUBMITTED (MATCHED)' : 'DISCREPANCY_FLAGGED';
 
-        // Persist handover record to local storage
-        try {
-          const rawH = await AsyncStorage.getItem('@shri_amudha_handovers');
-          const existingHandovers = rawH ? JSON.parse(rawH) : [];
-          existingHandovers.unshift({
-            id: code,
-            submittedCashRupees: totalSubmittedCashRupees,
-            expectedCashRupees: totalCollectedCashRupees,
-            discrepancyRupees,
-            denominations,
-            notes,
-            status: statusText,
-            timestamp: new Date().toISOString(),
-          });
-          await AsyncStorage.setItem('@shri_amudha_handovers', JSON.stringify(existingHandovers));
-        } catch (e) {
-          console.warn('Failed to persist handover locally:', e);
-        }
+        await persistHandoverLocally({
+          id: code,
+          submittedCashRupees: totalSubmittedCashRupees,
+          expectedCashRupees: totalCollectedCashRupees,
+          discrepancyRupees,
+          denominations,
+          notes,
+          status: statusText,
+          synced: true,
+          timestamp: new Date().toISOString(),
+        });
 
         const successMsg = `Reference: ${code}\nStatus: ${statusText}\nSubmitted: ₹${totalSubmittedCashRupees.toLocaleString('en-IN')}\nSaved to database. Please hand physical cash over to Branch Manager.`;
 
@@ -182,12 +203,29 @@ export default function CashHandoverScreen() {
           ]);
         }
       } catch (err: any) {
+        await OfflineSyncQueue.enqueue('HANDOVER', {
+          denominations,
+          notes: notes || undefined,
+        });
+        const offlineCode = 'HND-OFF-' + Math.floor(1000 + Math.random() * 9000);
+        await persistHandoverLocally({
+          id: offlineCode,
+          submittedCashRupees: totalSubmittedCashRupees,
+          expectedCashRupees: totalCollectedCashRupees,
+          discrepancyRupees,
+          denominations,
+          notes,
+          status: 'PENDING_SYNC',
+          synced: false,
+          timestamp: new Date().toISOString(),
+        });
         setIsSubmitting(false);
-        const errText = err?.message || 'Handover submission failed';
+
+        const offlineMsg = `Reference: ${offlineCode}\nAmount: ₹${totalSubmittedCashRupees.toLocaleString('en-IN')}\nServer offline/unavailable (${err?.message || 'network'}).\nSaved locally & queued for automatic sync when back online.`;
         if (typeof window !== 'undefined' && typeof window.alert === 'function') {
-          window.alert(`Error: ${errText}`);
+          window.alert(`Handover Queued Offline ✓\n\n${offlineMsg}`);
         } else {
-          Alert.alert('Error', errText);
+          Alert.alert('Handover Queued Offline ✓', offlineMsg);
         }
       }
     };
@@ -207,8 +245,8 @@ export default function CashHandoverScreen() {
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title="Daily Cash Handover"
-        subtitle="End-of-day branch denomination balancing"
+        title={t('handover.title')}
+        subtitle={t('handover.subtitle')}
         onBack={() => router.back()}
       />
 
@@ -219,20 +257,20 @@ export default function CashHandoverScreen() {
         {/* System Summary Card - Graphite Metal Card */}
         <Card variant="hero" style={styles.summaryCard}>
           <Text style={[styles.summaryCaption, { color: '#A1A1A6' }]}>
-            SYSTEM EXPECTED CASH (TODAY'S COLLECTIONS)
+            {t('handover.expectedCashLabel')}
           </Text>
           <Text style={[styles.summaryHeroAmount, { color: '#FFFFFF' }]}>
             ₹{totalCollectedCashRupees.toLocaleString('en-IN')}.00
           </Text>
           <Text style={[styles.summarySubText, { color: '#A1A1A6' }]}>
-            Online / UPI: ₹{totalCollectedUpiRupees.toLocaleString('en-IN')}.00 (Settled directly to bank)
+            {t('handover.upiSettled')}: ₹{totalCollectedUpiRupees.toLocaleString('en-IN')}.00 {t('handover.settledBank')}
           </Text>
         </Card>
 
         {/* Currency Denominations Counter Header with Auto-Split */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing[2], marginTop: spacing[3] }}>
           <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginBottom: 0 }]}>
-            ENTER NOTE COUNTS
+            {t('handover.enterCounts')}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TouchableOpacity
@@ -252,7 +290,7 @@ export default function CashHandoverScreen() {
             >
               <Ionicons name="flash" size={13} color={colors.primary} />
               <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>
-                Auto-Split ₹{totalCollectedCashRupees.toLocaleString('en-IN')}
+                {t('handover.autoSplit')} ₹{totalCollectedCashRupees.toLocaleString('en-IN')}
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -266,20 +304,20 @@ export default function CashHandoverScreen() {
               }}
             >
               <Text style={{ fontSize: 11, fontWeight: '600', color: colors.textSecondary }}>
-                Reset
+                {t('handover.reset')}
               </Text>
             </TouchableOpacity>
           </View>
         </View>
 
         {[
-          { key: 'note500', label: '₹500 Notes', mult: 500 },
-          { key: 'note200', label: '₹200 Notes', mult: 200 },
-          { key: 'note100', label: '₹100 Notes', mult: 100 },
-          { key: 'note50', label: '₹50 Notes', mult: 50 },
-          { key: 'note20', label: '₹20 Notes', mult: 20 },
-          { key: 'note10', label: '₹10 Notes', mult: 10 },
-          { key: 'coins', label: 'Coins & Small Change', mult: 1 },
+          { key: 'note500', label: t('handover.note500'), mult: 500 },
+          { key: 'note200', label: t('handover.note200'), mult: 200 },
+          { key: 'note100', label: t('handover.note100'), mult: 100 },
+          { key: 'note50', label: t('handover.note50'), mult: 50 },
+          { key: 'note20', label: t('handover.note20'), mult: 20 },
+          { key: 'note10', label: t('handover.note10'), mult: 10 },
+          { key: 'coins', label: t('handover.coins'), mult: 1 },
         ].map((item) => {
           const val = counts[item.key as keyof typeof counts];
           const subtotal = (parseInt(val, 10) || 0) * item.mult;
@@ -334,14 +372,14 @@ export default function CashHandoverScreen() {
           ]}
         >
           <View style={styles.reconcileRow}>
-            <Text style={[styles.reconcileLabel, { color: colors.charcoal }]}>Physical Cash Total:</Text>
+            <Text style={[styles.reconcileLabel, { color: colors.charcoal }]}>{t('handover.physicalTotal')}</Text>
             <Text style={[styles.reconcileAmount, { color: colors.charcoal }]}>
               ₹{totalSubmittedCashRupees.toLocaleString('en-IN')}.00
             </Text>
           </View>
           <View style={[styles.reconcileDivider, { backgroundColor: colors.border }]} />
           <View style={styles.reconcileRow}>
-            <Text style={[styles.reconcileSubLabel, { color: colors.textSecondary }]}>Reconciliation Result:</Text>
+            <Text style={[styles.reconcileSubLabel, { color: colors.textSecondary }]}>{t('handover.reconcileResult')}</Text>
             <Text
               style={[
                 styles.reconcileStatusText,
@@ -356,29 +394,73 @@ export default function CashHandoverScreen() {
               ]}
             >
               {discrepancyRupees === 0
-                ? 'Exact Match (₹0)'
+                ? t('handover.exactMatch')
                 : discrepancyRupees < 0
-                ? `Shortage: -₹${Math.abs(discrepancyRupees)}`
-                : `Excess: +₹${discrepancyRupees}`}
+                ? `${t('handover.shortage')}: -₹${Math.abs(discrepancyRupees)}`
+                : `${t('handover.excess')}: +₹${discrepancyRupees}`}
             </Text>
           </View>
         </View>
 
         <Input
-          label="Notes / Remarks (Optional)"
+          label={t('handover.notesLabel')}
           value={notes}
           onChangeText={setNotes}
-          placeholder="e.g. Verified and counted in presence of cashier"
+          placeholder={t('handover.notesPlaceholder')}
         />
 
         <Button
-          title={isSubmitting ? 'Submitting Handover...' : 'Submit Cash Handover to Manager'}
+          title={isSubmitting ? t('handover.submittingBtn') : t('handover.submitBtn')}
           variant="primary"
           size="lg"
           loading={isSubmitting}
           onPress={handleSubmit}
           style={{ marginTop: spacing[4] }}
         />
+
+        {/* Recent Cash Handovers History */}
+        <Text
+          style={{
+            fontSize: 15,
+            fontWeight: '700',
+            color: colors.charcoal,
+            marginTop: spacing[6],
+            marginBottom: spacing[2],
+          }}
+        >
+          Recent Cash Handovers ({handoverHistory.length})
+        </Text>
+        {handoverHistory.length === 0 ? (
+          <Card style={{ padding: spacing[4] }}>
+            <Text style={{ fontSize: 12.5, color: colors.textSecondary, textAlign: 'center' }}>
+              No handovers logged yet. Submitted handovers & offline queue records appear here.
+            </Text>
+          </Card>
+        ) : (
+          handoverHistory.slice(0, 10).map((item, idx) => (
+            <Card key={item.id || String(idx)} style={{ marginBottom: spacing[2], padding: spacing[3] }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.charcoal }}>
+                  {item.id || 'HND'} • ₹{Number(item.submittedCashRupees || 0).toLocaleString('en-IN')}
+                </Text>
+                <Badge
+                  label={item.status === 'PENDING_SYNC' ? 'QUEUED SYNC' : item.status || 'SUBMITTED'}
+                  variant={item.status === 'PENDING_SYNC' ? 'warning' : item.discrepancyRupees === 0 ? 'success' : 'danger'}
+                />
+              </View>
+              <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>
+                Expected: ₹{Number(item.expectedCashRupees || 0).toLocaleString('en-IN')} • Diff:{' '}
+                {item.discrepancyRupees > 0 ? `+₹${item.discrepancyRupees}` : `₹${item.discrepancyRupees || 0}`}
+                {item.timestamp ? ` • ${new Date(item.timestamp).toLocaleString('en-IN')}` : ''}
+              </Text>
+              {!!item.notes && (
+                <Text style={{ fontSize: 11.5, color: colors.charcoal, marginTop: 4 }} numberOfLines={2}>
+                  Note: {item.notes}
+                </Text>
+              )}
+            </Card>
+          ))
+        )}
       </ScrollView>
     </View>
   );

@@ -102,8 +102,19 @@ export class CustomersService {
       branchId,
       createdBy: new Types.ObjectId(user.id),
       guarantor: guarantorData,
+      biometrics: dto.biometrics || null,
       customFields: dto.customFields || {},
-      documents: [],
+      documents: Array.isArray(dto.documents)
+        ? dto.documents.map((d: any) => ({
+            docType: d.docType || 'OTHER',
+            title: d.title || 'Uploaded Document',
+            fileKey: d.fileKey || d.fileUrl || '',
+            fileUrl: d.fileUrl || '',
+            mimeType: d.mimeType || 'application/octet-stream',
+            status: 'PENDING',
+            uploadedAt: new Date(),
+          }))
+        : [],
       documentHistory: [],
     });
 
@@ -299,6 +310,7 @@ export class CustomersService {
     if (dto.assignedRouteId) customer.assignedRouteId = dto.assignedRouteId;
     if (dto.assignedTo) customer.assignedTo = new Types.ObjectId(dto.assignedTo);
     if (dto.customFields) customer.customFields = { ...customer.customFields, ...dto.customFields };
+    if (dto.biometrics) customer.biometrics = dto.biometrics as any;
 
     if (dto.guarantor) {
       customer.guarantor = {

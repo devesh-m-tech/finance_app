@@ -15,29 +15,34 @@ import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
 import { Button } from '../../components/Button';
 import { Badge } from '../../components/Badge';
+import { ThermalPrintModal, PrintJobData } from '../../components/ThermalPrintModal';
 import { useAuth } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
 import { spacing, radii } from '@shared/theme/spacing';
 import { CustomerStore } from '../../features/customers/customerStore';
 
 export default function ReceiptsScreen() {
   const { user, hasPermission, api } = useAuth();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
   const canCancel = hasPermission('receipts:cancel');
 
   const [receipts, setReceipts] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'ALL' | 'CASH' | 'UPI'>('ALL');
+  const [printJob, setPrintJob] = useState<PrintJobData | null>(null);
 
   useFocusEffect(
     useCallback(() => {
       let mounted = true;
       (async () => {
+        let remoteReceipts: any[] = [];
         if (api.isAuthenticated()) {
           try {
             const res = await api.get<any>('/receipts?limit=50');
-            if (mounted && res?.success && res?.data?.items && res.data.items.length > 0) {
-              const mapped = res.data.items.map((r: any) => ({
+            if (res?.success && res?.data?.items && res.data.items.length > 0) {
+              remoteReceipts = res.data.items.map((r: any) => ({
                 id: r.receiptNo || r.id,
                 receiptId: r._id || r.id,
                 customer: r.customerId?.fullName
@@ -55,8 +60,6 @@ export default function ReceiptsScreen() {
                 collectedBy: r.collectedBy?.fullName || 'Collector',
                 status: r.status || 'ISSUED',
               }));
-              setReceipts(mapped);
-              return;
             }
           } catch (err) {
             console.warn('Live backend /receipts fetch failed, reading customer store:', err);
@@ -65,12 +68,13 @@ export default function ReceiptsScreen() {
 
         const customers = await CustomerStore.getCustomers(api);
         if (!mounted) return;
-        const allTxs: any[] = [];
+        const localTxs: any[] = [];
         customers.forEach((cust) => {
           (cust.paymentHistory || []).forEach((tx) => {
-            allTxs.push({
+            localTxs.push({
               id: tx.receiptNo,
               receiptId: tx.id,
+              customerId: cust.id,
               customer: `${cust.name} (${cust.loanType})`,
               customerMobile: cust.mobile,
               amountPaise: tx.amountPaise,
@@ -81,7 +85,13 @@ export default function ReceiptsScreen() {
             });
           });
         });
-        setReceipts(allTxs);
+
+        const mergedMap = new Map<string, any>();
+        for (const r of [...remoteReceipts, ...localTxs]) {
+          const key = r.id || r.receiptId;
+          if (!mergedMap.has(key)) mergedMap.set(key, r);
+        }
+        setReceipts(Array.from(mergedMap.values()));
       })();
       return () => {
         mounted = false;
@@ -90,7 +100,9 @@ export default function ReceiptsScreen() {
   );
 
   const filteredReceipts = receipts.filter((rec) => {
-    const matchesMode = filterMode === 'ALL' || rec.mode === filterMode;
+    const matchesMode =
+      filterMode === 'ALL' ||
+      (filterMode === 'UPI' ? ['UPI', 'GPAY', 'PHONEPE'].includes(rec.mode) : rec.mode === filterMode);
     const q = searchQuery.toLowerCase();
     const matchesQuery =
       !q ||
@@ -104,13 +116,33 @@ export default function ReceiptsScreen() {
     .filter((r) => r.status !== 'CANCELLED')
     .reduce((sum, r) => sum + (r.amountPaise || 0), 0);
 
-  const handlePrint = async (id: string, receiptId?: string) => {
-    try {
-      const res = await api.get<any>(`/receipts/${receiptId || id}/print`);
-      const payload = res?.data?.textPayload || `ESC/POS PRINT FOR ${id}`;
-      Alert.alert('58mm Thermal Print Sent', payload);
-    } catch {
-      Alert.alert('Printing', `Transmitting ${id} payload to paired Bluetooth thermal printer.`);
+  const handlePrint = async (item: any) => {
+    const initialJob: PrintJobData = {
+      title: 'OFFICIAL PAYMENT RECEIPT',
+      subtitle: '58mm Thermal Voucher',
+      referenceNo: item.id,
+      dateText: item.date,
+      highlightLabel: 'AMOUNT PAID',
+      highlightAmount: `₹${((item.amountPaise || 0) / 100).toLocaleString('en-IN')}.00`,
+      printerType: 'THERMAL',
+      rows: [
+        { label: 'Borrower', value: item.customer || 'Borrower', bold: true },
+        { label: 'Mode', value: item.mode || 'CASH' },
+        { label: 'Collector', value: item.collectedBy || 'Staff' },
+        { label: 'Status', value: item.status === 'CANCELLED' ? 'CANCELLED' : 'SYNCHRONIZED', bold: true },
+      ],
+    };
+    setPrintJob(initialJob);
+
+    if (api.isAuthenticated()) {
+      try {
+        const res = await api.get<any>(`/receipts/${item.receiptId || item.id}/print`);
+        if (res?.data?.textPayload) {
+          setPrintJob((prev) => (prev ? { ...prev, rawPayload: res.data.textPayload } : prev));
+        }
+      } catch {
+        // Offline/local receipt fallback already displayed in animated printer
+      }
     }
   };
 
@@ -153,26 +185,58 @@ _Thank you for banking with Shri Amudha Small Finance._`;
       Alert.alert('Permission Denied', 'Receipt cancellation requires Super Admin credit-note authorization.');
       return;
     }
-    try {
-      const res = await api.post<any>(`/receipts/${receiptId || id}/cancel`, {
-        reason: 'Customer requested cancellation & refund adjustment',
-      });
-      if (res?.success) {
-        Alert.alert('Receipt Cancelled', `Receipt ${id} marked CANCELLED in MongoDB.`);
-        setReceipts((prev) => prev.map((r) => (r.id === id ? { ...r, status: 'CANCELLED' } : r)));
-      } else {
-        Alert.alert('Cancellation Error', res?.error?.message || 'Could not cancel receipt');
+
+    let remoteCancelled = false;
+    const isRemoteId = !!(receiptId && /^[a-f0-9]{24}$/i.test(receiptId));
+    if (isRemoteId && api.isAuthenticated()) {
+      try {
+        const res = await api.post<any>(`/receipts/${receiptId}/cancel`, {
+          reason: 'Customer requested cancellation & refund adjustment',
+        });
+        if (res?.success) remoteCancelled = true;
+      } catch (err: any) {
+        console.warn('Remote receipt cancel fallback:', err?.message);
       }
-    } catch (err: any) {
-      Alert.alert('Error', err.message);
     }
+
+    // Update matching receipt inside local CustomerStore ledger as well
+    try {
+      const custList = await CustomerStore.getCustomers();
+      for (const c of custList) {
+        const hasMatch = (c.paymentHistory || []).some(
+          (tx) => tx.receiptNo === id || tx.id === receiptId
+        );
+        if (hasMatch) {
+          const cancelledAmt = (c.paymentHistory || [])
+            .filter((tx) => (tx.receiptNo === id || tx.id === receiptId) && tx.status !== 'CANCELLED')
+            .reduce((s, tx) => s + (tx.amountPaise || 0), 0);
+          await CustomerStore.updateCustomer({
+            ...c,
+            outstandingPrincipalPaise: (c.outstandingPrincipalPaise || 0) + cancelledAmt,
+            paymentHistory: (c.paymentHistory || []).map((tx) =>
+              tx.receiptNo === id || tx.id === receiptId ? { ...tx, status: 'CANCELLED' } : tx
+            ),
+          });
+        }
+      }
+    } catch (localErr) {
+      console.warn('Local receipt cancel update warning:', localErr);
+    }
+
+    setReceipts((prev) => prev.map((r) => (r.id === id ? { ...r, status: 'CANCELLED' } : r)));
+    Alert.alert(
+      'Receipt Cancelled',
+      remoteCancelled
+        ? `Receipt ${id} marked CANCELLED in MongoDB & local ledger.`
+        : `Receipt ${id} marked CANCELLED in local ledger.`
+    );
   };
 
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title="Bills & Receipts"
-        subtitle={user?.role === 'SALESPERSON' ? 'My Issued Receipts • Live Records' : 'Branch Receipts Ledger'}
+        title={t('receipts.title')}
+        subtitle={user?.role === 'SALESPERSON' ? t('receipts.salesSub') : t('receipts.mgrSub')}
       />
       <ScrollView
         contentContainerStyle={[styles.container, { paddingBottom: 120 }]}
@@ -195,7 +259,7 @@ _Thank you for banking with Shri Amudha Small Finance._`;
           >
             <Ionicons name="search" size={18} color={colors.textSecondary} style={{ marginRight: 8 }} />
             <TextInput
-              placeholder="Search receipt #, borrower or staff..."
+              placeholder={t('receipts.searchPlaceholder')}
               placeholderTextColor={colors.textDisabled}
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -230,14 +294,14 @@ _Thank you for banking with Shri Amudha Small Finance._`;
                       color: filterMode === mode ? colors.onPrimary : colors.textSecondary,
                     }}
                   >
-                    {mode}
+                    {mode === 'ALL' ? t('receipts.all') : mode === 'CASH' ? t('receipts.cash') : t('receipts.upi')}
                   </Text>
                 </TouchableOpacity>
               ))}
             </View>
 
             <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '600' }}>
-              Total: <Text style={{ color: colors.primary, fontWeight: '800' }}>₹{(totalReceiptsAmountPaise / 100).toLocaleString('en-IN')}</Text>
+              {t('receipts.total')}: <Text style={{ color: colors.primary, fontWeight: '800' }}>₹{(totalReceiptsAmountPaise / 100).toLocaleString('en-IN')}</Text>
             </Text>
           </View>
         </View>
@@ -246,12 +310,12 @@ _Thank you for banking with Shri Amudha Small Finance._`;
           <Card style={{ padding: spacing[5], alignItems: 'center', marginVertical: spacing[3] }}>
             <Ionicons name="receipt-outline" size={48} color={colors.textDisabled} style={{ marginBottom: 12 }} />
             <Text style={{ fontSize: 15, fontWeight: '700', color: colors.charcoal, marginBottom: 4 }}>
-              {receipts.length === 0 ? 'No Receipts Issued Yet' : 'No Matching Receipts Found'}
+              {receipts.length === 0 ? t('receipts.emptyNone') : t('receipts.emptyFilter')}
             </Text>
             <Text style={{ fontSize: 12, color: colors.textSecondary, textAlign: 'center', lineHeight: 18 }}>
               {receipts.length === 0
-                ? 'When cash or UPI collections are processed on the Collect tab, authentic tamper-evident receipts are automatically generated and recorded here in real-time.'
-                : 'Try adjusting your search query or mode filter to view matching vouchers.'}
+                ? t('receipts.emptyNoneSub')
+                : t('receipts.emptyFilterSub')}
             </Text>
           </Card>
         ) : (
@@ -272,7 +336,7 @@ _Thank you for banking with Shri Amudha Small Finance._`;
                     {rec.id}
                   </Text>
                   {rec.status === 'CANCELLED' && (
-                    <Badge label="Cancelled" variant="danger" />
+                    <Badge label={t('receipts.cancelled')} variant="danger" />
                   )}
                 </View>
                 <Text style={[styles.recCust, { color: colors.charcoal }]} numberOfLines={1}>
@@ -298,15 +362,15 @@ _Thank you for banking with Shri Amudha Small Finance._`;
 
             <View style={[styles.actionsRow, { borderTopColor: colors.separator }]}>
               <Button
-                title="Print Slip"
+                title={t('receipts.printSlip')}
                 size="sm"
                 variant="secondary"
                 icon={<Ionicons name="print-outline" size={14} color={colors.charcoal} />}
-                onPress={() => handlePrint(rec.id, rec.receiptId)}
+                onPress={() => handlePrint(rec)}
                 style={{ flex: 1 }}
               />
               <Button
-                title="WhatsApp"
+                title={t('receipts.whatsapp')}
                 size="sm"
                 variant="outline"
                 icon={<Ionicons name="logo-whatsapp" size={14} color="#25D366" />}
@@ -315,7 +379,7 @@ _Thank you for banking with Shri Amudha Small Finance._`;
               />
               {canCancel && (
                 <Button
-                  title="Cancel"
+                  title={t('receipts.cancel')}
                   size="sm"
                   variant="destructive"
                   onPress={() => handleCancel(rec.id, rec.receiptId)}
@@ -325,6 +389,12 @@ _Thank you for banking with Shri Amudha Small Finance._`;
           </Card>
         )))}
       </ScrollView>
+
+      <ThermalPrintModal
+        visible={!!printJob}
+        job={printJob}
+        onClose={() => setPrintJob(null)}
+      />
     </View>
   );
 }

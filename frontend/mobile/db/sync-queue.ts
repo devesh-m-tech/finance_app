@@ -2,7 +2,7 @@ import Storage from './storage';
 
 export interface PendingSyncItem {
   id: string;
-  type: 'PAYMENT' | 'CUSTOMER' | 'VISIT' | 'LOAN' | 'DOCUMENT';
+  type: 'PAYMENT' | 'CUSTOMER' | 'VISIT' | 'LOAN' | 'DOCUMENT' | 'HANDOVER' | 'EXPENSE';
   payload: any;
   createdAt: string;
   status: 'PENDING' | 'SYNCING' | 'FAILED';
@@ -94,6 +94,10 @@ export class OfflineSyncQueue {
           res = await api.post('/customers', item.payload);
         } else if (item.type === 'LOAN') {
           res = await api.post('/loans', item.payload);
+        } else if (item.type === 'HANDOVER') {
+          res = await api.post('/handover/submit', item.payload);
+        } else if (item.type === 'EXPENSE') {
+          res = await api.post('/expenses', item.payload);
         }
 
         if (res && (res.success || res.data || res.id || res._id)) {

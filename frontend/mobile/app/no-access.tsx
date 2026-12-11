@@ -7,15 +7,16 @@ import { Button } from '../components/Button';
 import { Card } from '../components/Card';
 import { useTheme } from '../features/theme/ThemeContext';
 import { spacing, radii } from '@shared/theme/spacing';
-import { t } from '@shared/i18n';
+import { useLanguage } from '../features/i18n/LanguageContext';
 
 export default function NoAccessScreen() {
   const router = useRouter();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
 
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
-      <Header title="Restricted Area" onBack={() => router.replace('/(tabs)')} />
+      <Header title={t('app.restrictedArea')} onBack={() => router.replace('/(tabs)')} />
       <View style={styles.container}>
         <View
           style={[
@@ -34,16 +35,15 @@ export default function NoAccessScreen() {
 
         <Card variant="hero" style={styles.infoCard}>
           <Text style={[styles.infoTitle, { color: colors.primaryText }]}>
-            Role-Based Access Control
+            {t('app.rbacTitle')}
           </Text>
           <Text style={[styles.infoText, { color: colors.charcoal }]}>
-            Your assigned role does not grant permission to view or execute this resource.
-            Any unauthorized access attempt is automatically recorded in the immutable audit ledger.
+            {t('app.rbacDesc')}
           </Text>
         </Card>
 
         <Button
-          title="Return to Dashboard"
+          title={t('app.returnDashboard')}
           variant="primary"
           onPress={() => router.replace('/(tabs)')}
           style={styles.actionBtn}

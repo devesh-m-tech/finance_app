@@ -13,7 +13,7 @@ export interface PaymentTransaction {
   advancePaidPaise: number;
   previousBalancePaise: number;
   balanceAfterPaise: number;
-  paymentMode: 'CASH' | 'GPAY' | 'UPI';
+  paymentMode: 'CASH' | 'GPAY' | 'PHONEPE' | 'UPI';
   referenceNo?: string;
   collectedBy: string;
   collectorRole: string;
@@ -65,11 +65,38 @@ export interface Customer {
     docType: string;
     title: string;
     status: 'VERIFIED' | 'PENDING' | 'REJECTED';
+    fileName?: string;
+    fileUri?: string;
+    uploadedAt?: string;
   }>;
   status: 'ACTIVE' | 'SUBMITTED' | 'VERIFIED';
   loanId?: string;
   loanType: string;
   loanCode: string;
+  loanMeta?: {
+    interestRatePercent?: number;
+    tenure?: number;
+    tenureUnit?: string;
+    startDate?: string;
+    maturityDate?: string;
+    processingChargesPaise?: number;
+    vehicleReg?: string;
+    vehicleRcNo?: string;
+    vehicleInsuranceNo?: string;
+    vehicleQuotationPaise?: number;
+    downPaymentPaise?: number;
+    nachMandateRef?: string;
+    nachStatus?: string;
+    nachAmountRupees?: number;
+    nachFirstChargeDate?: string;
+    nachIntervalType?: string;
+    nachCfId?: string;
+    metalType?: string;
+    netGrams?: string;
+    karat?: string;
+    valuationPaise?: number;
+    vaultPacket?: string;
+  };
   totalLoanPaise: number; // Total repayable loan amount (e.g. ₹50,000)
   disbursedPrincipalPaise: number; // Disbursed principal (e.g. ₹40,000)
   outstandingPrincipalPaise: number; // Current remaining loan balance to be collected (e.g. ₹18,500)
@@ -83,6 +110,35 @@ export interface Customer {
 }
 
 const CUSTOMERS_STORAGE_KEY = '@shri_amudha_customers_directory_v3';
+const DOC_HISTORY_STORAGE_KEY = '@shri_amudha_doc_history_v1';
+
+export interface DocumentHistoryEntry {
+  id: string;
+  customerId: string;
+  customerName: string;
+  customerCode: string;
+  docType: string;
+  docTitle: string;
+  fileName: string;
+  action: 'UPLOADED' | 'REPLACED' | 'REMOVED';
+  actor: string;
+  timestamp: string;
+}
+
+// Active scope tracking: freshly onboarded salespersons start with a clean empty ledger
+let activeFreshUsername: string | null = null;
+
+function getScopedStorageKey(): string {
+  return activeFreshUsername
+    ? `${CUSTOMERS_STORAGE_KEY}__fresh_${activeFreshUsername}`
+    : CUSTOMERS_STORAGE_KEY;
+}
+
+function getScopedDocHistoryKey(): string {
+  return activeFreshUsername
+    ? `${DOC_HISTORY_STORAGE_KEY}__fresh_${activeFreshUsername}`
+    : DOC_HISTORY_STORAGE_KEY;
+}
 
 // Initial realistic customer database with accurate arithmetic balances
 const INITIAL_CUSTOMERS: Customer[] = [
@@ -334,6 +390,14 @@ const INITIAL_CUSTOMERS: Customer[] = [
 
 export class CustomerStore {
   /**
+   * Configures whether the active user starts with a clean fresh ledger (new salesperson)
+   * or shares the seeded branch/demo directory.
+   */
+  static setUserScope(username: string | null, isFreshAccount: boolean): void {
+    activeFreshUsername = isFreshAccount && username ? username.toLowerCase().trim() : null;
+  }
+
+  /**
    * Retrieves customers from live backend MongoDB API if online, falling back to local storage
    */
   static async getCustomers(api?: any): Promise<Customer[]> {
@@ -354,11 +418,11 @@ export class CustomerStore {
                 String(l.customerId) === String(item._id || item.id) ||
                 String(l.customerId?._id) === String(item._id)
             );
-            const totalLoan = matchLoan ? matchLoan.totalPayablePaise : 5000000;
+            const totalLoan = matchLoan ? matchLoan.totalPayablePaise : 0;
             const outstanding = matchLoan
               ? matchLoan.outstandingPrincipalPaise + matchLoan.outstandingInterestPaise
-              : 1850000;
-            const installment = matchLoan ? matchLoan.installmentAmountPaise : 50000;
+              : 0;
+            const installment = matchLoan ? matchLoan.installmentAmountPaise : 0;
 
             const addr =
               typeof item.address === 'object' && item.address
@@ -380,10 +444,10 @@ export class CustomerStore {
               biometrics: item.biometrics,
               status: item.status || 'ACTIVE',
               loanId: matchLoan ? matchLoan._id || matchLoan.id : undefined,
-              loanType: matchLoan ? `${matchLoan.loanType} Loan` : 'Daily Micro Loan',
-              loanCode: matchLoan ? matchLoan.loanCode : '#D-101',
+              loanType: matchLoan ? `${matchLoan.loanType} Loan` : 'No Active Loan',
+              loanCode: matchLoan ? matchLoan.loanCode : 'NO-LOAN',
               totalLoanPaise: totalLoan,
-              disbursedPrincipalPaise: matchLoan ? matchLoan.principalPaise : 4000000,
+              disbursedPrincipalPaise: matchLoan ? matchLoan.principalPaise : 0,
               outstandingPrincipalPaise: outstanding,
               installmentAmountPaise: installment,
               duePaise: installment,
@@ -396,8 +460,12 @@ export class CustomerStore {
           });
 
           if (mappedCustomers.length > 0) {
-            await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(mappedCustomers));
+            await Storage.setItem(getScopedStorageKey(), JSON.stringify(mappedCustomers));
             return mappedCustomers;
+          }
+          if (activeFreshUsername) {
+            await Storage.setItem(getScopedStorageKey(), JSON.stringify([]));
+            return [];
           }
         }
       } catch (err) {
@@ -406,17 +474,24 @@ export class CustomerStore {
     }
 
     try {
-      const data = await Storage.getItem(CUSTOMERS_STORAGE_KEY);
+      const storageKey = getScopedStorageKey();
+      const data = await Storage.getItem(storageKey);
       if (data) {
         const parsed: Customer[] = JSON.parse(data);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          if (activeFreshUsername || parsed.length > 0) {
+            return parsed;
+          }
         }
       }
-      await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(INITIAL_CUSTOMERS));
+      if (activeFreshUsername) {
+        await Storage.setItem(storageKey, JSON.stringify([]));
+        return [];
+      }
+      await Storage.setItem(storageKey, JSON.stringify(INITIAL_CUSTOMERS));
       return INITIAL_CUSTOMERS;
     } catch {
-      return INITIAL_CUSTOMERS;
+      return activeFreshUsername ? [] : INITIAL_CUSTOMERS;
     }
   }
 
@@ -443,7 +518,7 @@ export class CustomerStore {
       interestPaidPaise: number;
       principalPaidPaise: number;
       advancePaidPaise?: number;
-      paymentMode: 'CASH' | 'GPAY' | 'UPI';
+      paymentMode: 'CASH' | 'GPAY' | 'PHONEPE' | 'UPI';
       referenceNo?: string;
       collectedBy: string;
       collectorRole: string;
@@ -521,7 +596,7 @@ export class CustomerStore {
     };
 
     customers[custIndex] = updatedCustomer;
-    await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(customers));
+    await Storage.setItem(getScopedStorageKey(), JSON.stringify(customers));
 
     return { updatedCustomer, transaction };
   }
@@ -581,22 +656,22 @@ export class CustomerStore {
         { docType: 'AADHAAR_FRONT', title: 'Aadhaar Card Front', status: 'VERIFIED' },
       ],
       status: customerData.status || 'ACTIVE',
-      loanType: customerData.loanType || 'Daily Micro Loan',
-      loanCode: customerData.loanCode || `#D-${Math.floor(100 + Math.random() * 900)}`,
-      totalLoanPaise: customerData.totalLoanPaise || 5000000,
-      disbursedPrincipalPaise: customerData.disbursedPrincipalPaise || 4000000,
-      outstandingPrincipalPaise: customerData.outstandingPrincipalPaise || 5000000,
-      installmentAmountPaise: customerData.installmentAmountPaise || 50000,
-      duePaise: customerData.duePaise || 50000,
-      interestDuePaise: customerData.interestDuePaise || 12000,
-      principalDuePaise: customerData.principalDuePaise || 38000,
-      penaltyDuePaise: customerData.penaltyDuePaise || 0,
+      loanType: customerData.loanType || 'No Active Loan',
+      loanCode: customerData.loanCode || 'PENDING',
+      totalLoanPaise: customerData.totalLoanPaise ?? 0,
+      disbursedPrincipalPaise: customerData.disbursedPrincipalPaise ?? 0,
+      outstandingPrincipalPaise: customerData.outstandingPrincipalPaise ?? 0,
+      installmentAmountPaise: customerData.installmentAmountPaise ?? 0,
+      duePaise: customerData.duePaise ?? 0,
+      interestDuePaise: customerData.interestDuePaise ?? 0,
+      principalDuePaise: customerData.principalDuePaise ?? 0,
+      penaltyDuePaise: customerData.penaltyDuePaise ?? 0,
       cibilScore: customerData.cibilScore || 750,
       paymentHistory: customerData.paymentHistory || [],
     };
 
     customers.unshift(newCustomer);
-    await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(customers));
+    await Storage.setItem(getScopedStorageKey(), JSON.stringify(customers));
     return newCustomer;
   }
 
@@ -608,7 +683,7 @@ export class CustomerStore {
     const idx = customers.findIndex((c) => c.id === customer.id);
     if (idx !== -1) {
       customers[idx] = customer;
-      await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(customers));
+      await Storage.setItem(getScopedStorageKey(), JSON.stringify(customers));
     }
   }
 
@@ -618,7 +693,7 @@ export class CustomerStore {
   static async deleteCustomer(customerId: string): Promise<void> {
     const customers = await this.getCustomers();
     const filtered = customers.filter((c) => c.id !== customerId);
-    await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(filtered));
+    await Storage.setItem(getScopedStorageKey(), JSON.stringify(filtered));
   }
 
   /**
@@ -657,7 +732,7 @@ export class CustomerStore {
       });
     });
 
-    if (collectedTodayPaise === 0) {
+    if (!activeFreshUsername && collectedTodayPaise === 0) {
       collectedTodayPaise = 4850000;
       collectedCashPaise = 3650000;
       collectedUpiPaise = 1200000;
@@ -667,9 +742,9 @@ export class CustomerStore {
       collectedTodayPaise,
       collectedCashPaise,
       collectedUpiPaise,
-      totalPortfolioPaise: totalPortfolioPaise > 0 ? totalPortfolioPaise : 1485000000,
+      totalPortfolioPaise: activeFreshUsername ? totalPortfolioPaise : (totalPortfolioPaise > 0 ? totalPortfolioPaise : 1485000000),
       activeBorrowersCount: customers.length,
-      pendingApprovalsCount: customers.filter((c) => c.status === 'SUBMITTED').length || 2,
+      pendingApprovalsCount: activeFreshUsername ? customers.filter((c) => c.status === 'SUBMITTED').length : (customers.filter((c) => c.status === 'SUBMITTED').length || 2),
       totalDueTodayPaise,
     };
   }
@@ -686,6 +761,7 @@ export class CustomerStore {
       totalPayablePaise: number;
       installmentAmountPaise: number;
       frequency: string;
+      loanMeta?: Customer['loanMeta'];
     }
   ): Promise<Customer | null> {
     const customers = await this.getCustomers();
@@ -702,12 +778,52 @@ export class CustomerStore {
       outstandingPrincipalPaise: loanData.totalPayablePaise,
       installmentAmountPaise: loanData.installmentAmountPaise,
       duePaise: loanData.installmentAmountPaise,
+      loanMeta: loanData.loanMeta || cust.loanMeta,
       status: 'ACTIVE',
     };
 
     customers[idx] = updatedCust;
-    await Storage.setItem(CUSTOMERS_STORAGE_KEY, JSON.stringify(customers));
+    await Storage.setItem(getScopedStorageKey(), JSON.stringify(customers));
     return updatedCust;
+  }
+
+  /**
+   * Append an entry to the scoped Global Document History timeline
+   */
+  static async logDocumentHistory(
+    entry: Omit<DocumentHistoryEntry, 'id' | 'timestamp'>
+  ): Promise<void> {
+    try {
+      const key = getScopedDocHistoryKey();
+      const raw = await Storage.getItem(key);
+      const list: DocumentHistoryEntry[] = raw ? JSON.parse(raw) : [];
+      const next: DocumentHistoryEntry = {
+        ...entry,
+        id: `DH-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        timestamp: new Date().toLocaleString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      };
+      await Storage.setItem(key, JSON.stringify([next, ...list].slice(0, 200)));
+    } catch (err) {
+      console.warn('Could not log document history:', err);
+    }
+  }
+
+  /**
+   * Retrieve Global Document History entries across borrowers
+   */
+  static async getDocumentHistory(): Promise<DocumentHistoryEntry[]> {
+    try {
+      const raw = await Storage.getItem(getScopedDocHistoryKey());
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
   }
 
   /**

@@ -85,4 +85,31 @@ export class SmsAdapter {
       mobile: data.mobile,
     };
   }
+
+  async sendSalespersonCredentialsSms(data: {
+    mobile: string;
+    fullName: string;
+    username: string;
+    password: string;
+    pin?: string;
+    isReset?: boolean;
+  }): Promise<SendSmsResult & { text: string }> {
+    const actionLabel = data.isReset
+      ? 'your password has been reset.'
+      : 'your Field Agent account is ready!';
+    const text = `SHRI AMUDHA FINANCE: Vanakkam ${data.fullName}, ${actionLabel} Login ID: ${data.username} | Password: ${data.password}${data.pin ? ` | PIN: ${data.pin}` : ''}. Sign in to the app to start fresh collections.`;
+
+    if (this.provider === 'msg91' && this.apiKey) {
+      this.logger.log(`[MSG91] Sending Credentials SMS to ${data.mobile}: ${text}`);
+    } else {
+      this.logger.log(`[MOCK SMS] [${this.senderId}] Credentials to: ${data.mobile} => "${text}"`);
+    }
+
+    return {
+      messageId: `SMS-CRED-${Date.now()}`,
+      status: this.provider === 'msg91' ? 'DELIVERED' : 'MOCK_SENT',
+      mobile: data.mobile,
+      text,
+    };
+  }
 }

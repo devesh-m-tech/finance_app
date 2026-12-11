@@ -27,6 +27,26 @@ export default () => ({
     secretKey: process.env.S3_SECRET_KEY || 'minioadminpassword',
     bucket: process.env.S3_BUCKET || 'shri-amudha-documents',
   },
+  kyc: {
+    provider: process.env.KYC_PROVIDER || 'mock',
+    apiKey: process.env.KYC_API_KEY || '',
+    cashfreeClientId: process.env.CASHFREE_CLIENT_ID || '',
+    cashfreeClientSecret: process.env.CASHFREE_CLIENT_SECRET || '',
+    cashfreeBaseUrl: process.env.CASHFREE_BASE_URL || 'https://sandbox.cashfree.com/verification',
+  },
+  whatsapp: {
+    provider: process.env.WHATSAPP_PROVIDER || 'mock',
+    token: process.env.WHATSAPP_TOKEN || '',
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    apiVersion: process.env.WHATSAPP_API_VERSION || 'v20.0',
+    templateName: process.env.WHATSAPP_TEMPLATE_NAME || '',
+  },
+  cashfreePg: {
+    provider: process.env.CASHFREE_PG_PROVIDER || 'mock',
+    clientId: process.env.CASHFREE_PG_CLIENT_ID || '',
+    clientSecret: process.env.CASHFREE_PG_CLIENT_SECRET || '',
+    baseUrl: process.env.CASHFREE_PG_BASE_URL || 'https://sandbox.cashfree.com/pg',
+  },
   cors: {
     origins: (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:5173').split(','),
   },

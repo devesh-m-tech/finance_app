@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -8,14 +8,18 @@ import {
   Alert,
   Platform,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
+import { ThermalPrintModal, PrintJobData } from '../../components/ThermalPrintModal';
 import { useAuth } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
+import { CustomerStore, Customer } from '../../features/customers/customerStore';
 import { spacing, radii } from '@shared/theme/spacing';
 import { formatPaiseToRupees } from '@shared/theme/typography';
 
@@ -23,170 +27,358 @@ export default function ReportsAndPnlScreen() {
   const router = useRouter();
   const { user, api } = useAuth();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
   // Active View Tab: 'REPORTS' vs 'PNL'
   const [viewTab, setViewTab] = useState<'REPORTS' | 'PNL'>('REPORTS');
   const [pnlPeriod, setPnlPeriod] = useState<'MONTHLY' | 'OVERALL'>('MONTHLY');
   const [livePnl, setLivePnl] = useState<any | null>(null);
+  const [overallPnl, setOverallPnl] = useState<any | null>(null);
+  const [monthlyTrend, setMonthlyTrend] = useState<any[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [localExpenses, setLocalExpenses] = useState<any[]>([]);
+  const [printJob, setPrintJob] = useState<PrintJobData | null>(null);
 
-  // Fetch live reports and P&L from backend API
-  React.useEffect(() => {
-    let mounted = true;
-    const loadLiveData = async () => {
-      if (isSuperAdmin && api.isAuthenticated()) {
+  // Fetch live customer ledger + local expenses + P&L from CustomerStore & backend API
+  useFocusEffect(
+    useCallback(() => {
+      let mounted = true;
+      (async () => {
+        const list = await CustomerStore.getCustomers(api);
+        if (mounted) setCustomers(list);
+
         try {
-          const res = await api.get<any>('/pnl');
-          if (mounted && res?.success && res?.data) {
-            setLivePnl(res.data);
+          const rawExp = await AsyncStorage.getItem('@shri_amudha_expenses_v1');
+          const parsedExp = rawExp ? JSON.parse(rawExp) : [];
+          if (mounted && Array.isArray(parsedExp)) setLocalExpenses(parsedExp);
+        } catch {
+          // ignore local expense read issue
+        }
+
+        if (isSuperAdmin && api.isAuthenticated()) {
+          try {
+            const [monthlyRes, overallRes, trendRes] = await Promise.allSettled([
+              api.get<any>('/pnl'),
+              api.get<any>('/pnl?startDate=2020-01-01'),
+              api.get<any>('/pnl/monthly-trend?months=4'),
+            ]);
+            if (mounted && monthlyRes.status === 'fulfilled' && monthlyRes.value?.data) {
+              setLivePnl(monthlyRes.value.data);
+            }
+            if (mounted && overallRes.status === 'fulfilled' && overallRes.value?.data) {
+              setOverallPnl(overallRes.value.data);
+            }
+            if (mounted && trendRes.status === 'fulfilled' && Array.isArray(trendRes.value?.data)) {
+              setMonthlyTrend(trendRes.value.data);
+            }
+          } catch (err) {
+            console.warn('Live /pnl fetch error:', err);
           }
-        } catch (err) {
-          console.warn('Live /pnl fetch error:', err);
+        }
+      })();
+      return () => {
+        mounted = false;
+      };
+    }, [isSuperAdmin, api])
+  );
+
+  // Dynamically aggregated portfolio report across all active loan categories
+  const { loanTypesData, portfolioTotals } = useMemo(() => {
+    const categoryMeta = [
+      { type: 'DAILY', match: ['DAILY'], title: 'Daily Micro Loan', color: '#0A84FF', icon: 'calendar' },
+      { type: 'WEEKLY', match: ['WEEKLY'], title: 'Weekly Small Business', color: '#30D158', icon: 'time' },
+      { type: 'MONTHLY', match: ['MONTHLY'], title: 'Monthly Loan (1-10% ROI)', color: '#BF5AF2', icon: 'repeat' },
+      { type: 'TWO_WHEELER', match: ['TWO_WHEELER', 'TWO WHEELER', '2W'], title: 'Two Wheeler Loan', color: '#FF9F0A', icon: 'bicycle' },
+      { type: 'FOUR_WHEELER', match: ['FOUR_WHEELER', 'FOUR WHEELER', '4W'], title: 'Four Wheeler Auto Loan', color: '#FF453A', icon: 'car-sport' },
+      { type: 'GOLD', match: ['GOLD', 'METAL'], title: 'Gold Bullion Vault (75% LTV)', color: '#FFD60A', icon: 'shield-checkmark' },
+      { type: 'SILVER', match: ['SILVER'], title: 'Silver Collateral (70% LTV)', color: '#8E8E93', icon: 'cube' },
+      { type: 'BUSINESS', match: ['BUSINESS', 'MSME'], title: 'MSME & Commercial Loan', color: '#64D2FF', icon: 'briefcase' },
+      { type: 'PROPERTY', match: ['PROPERTY', 'MORTGAGE'], title: 'Property Mortgage Loan', color: '#5E5CE6', icon: 'home' },
+    ];
+
+    const buckets = categoryMeta.map((cat) => {
+      const matched = customers.filter((c) => {
+        const upper = (c.loanType || '').toUpperCase();
+        return cat.match.some((k) => upper.includes(k));
+      });
+      const disbursedPaise = matched.reduce((s, c) => s + (c.totalLoanPaise || 0), 0);
+      const outstandingPaise = matched.reduce((s, c) => s + (c.outstandingPrincipalPaise || 0), 0);
+      const collectedPaise = Math.max(0, disbursedPaise - outstandingPaise);
+      const overdueCount = matched.filter((c) => (c.duePaise || 0) > 0 && (c.penaltyDuePaise || 0) > 0).length;
+      const effNum = disbursedPaise > 0 ? Math.min(100, (collectedPaise / disbursedPaise) * 100) : 0;
+
+      return {
+        ...cat,
+        activeCount: matched.length,
+        closedCount: matched.filter((c) => (c.outstandingPrincipalPaise || 0) === 0).length,
+        overdueCount,
+        disbursedPaise,
+        outstandingPaise,
+        collectedPaise,
+        efficiency: disbursedPaise > 0 ? `${effNum.toFixed(1)}%` : '0.0%',
+      };
+    });
+
+    const totalDisbursed = buckets.reduce((s, b) => s + b.disbursedPaise, 0);
+    const totalOutstanding = buckets.reduce((s, b) => s + b.outstandingPaise, 0);
+    const totalCollected = buckets.reduce((s, b) => s + b.collectedPaise, 0);
+    const overallEff =
+      totalDisbursed > 0 ? `${Math.min(100, (totalCollected / totalDisbursed) * 100).toFixed(1)}%` : '0.0%';
+
+    return {
+      loanTypesData: buckets,
+      portfolioTotals: {
+        totalDisbursedPaise: totalDisbursed,
+        totalOutstandingPaise: totalOutstanding,
+        totalCollectedPaise: totalCollected,
+        efficiency: overallEff,
+      },
+    };
+  }, [customers]);
+
+  const formatCompactRupees = (paise: number) => {
+    const abs = Math.abs(paise);
+    if (abs >= 10000000) {
+      return `₹${(paise / 10000000).toFixed(2)} L`;
+    }
+    return formatPaiseToRupees(paise, false);
+  };
+
+  // Compute live Monthly & Overall P&L metrics from backend /pnl + CustomerStore
+  const pnlMetrics = useMemo(() => {
+    const now = new Date();
+    const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const currentMonthLabel = now
+      .toLocaleString('en-US', { month: 'long', year: 'numeric' })
+      .toUpperCase();
+
+    // Local ledger fallback computation (returns 0 on empty/fresh ledgers)
+    let localMonthlyInterestPaise = 0;
+    let localMonthlyPenaltyPaise = 0;
+    let localOverallInterestPaise = 0;
+    let localOverallPenaltyPaise = 0;
+    let localDocFeePaise = 0;
+
+    customers.forEach((c) => {
+      const principal = c.disbursedPrincipalPaise || c.totalLoanPaise || 0;
+      const totalLoan = c.totalLoanPaise || 0;
+      const interestPortionRatio = totalLoan > 0 ? Math.max(0, totalLoan - principal) / totalLoan : 0;
+      const procFee = c.loanMeta?.processingChargesPaise || 0;
+      localDocFeePaise += procFee;
+
+      (c.paymentHistory || []).forEach((p) => {
+        const amt = p.amountPaise || 0;
+        const intShare = p.interestPaidPaise > 0 ? p.interestPaidPaise : Math.round(amt * interestPortionRatio);
+        const penShare = p.penaltyPaidPaise || 0;
+        localOverallInterestPaise += intShare;
+        localOverallPenaltyPaise += penShare;
+        if ((p.collectedAt || '').startsWith(currentMonthPrefix)) {
+          localMonthlyInterestPaise += intShare;
+          localMonthlyPenaltyPaise += penShare;
+        }
+      });
+    });
+
+    // Aggregate local expenses (unsynced offline vouchers always, or full cache when backend livePnl absent)
+    const localExpByCat: Record<string, number> = {};
+    let localMonthlyExpTotal = 0;
+    let localOverallExpTotal = 0;
+
+    localExpenses.forEach((exp) => {
+      const amt = exp?.amountPaise || 0;
+      const isCurMonth = (exp?.expenseDate || '').startsWith(currentMonthPrefix);
+      const shouldInclude = !livePnl || !exp?.synced;
+      if (shouldInclude) {
+        localOverallExpTotal += amt;
+        if (isCurMonth) {
+          localMonthlyExpTotal += amt;
+          const catKey = (exp?.category || 'MISC').toUpperCase();
+          localExpByCat[catKey] = (localExpByCat[catKey] || 0) + amt;
         }
       }
-    };
-    loadLiveData();
-    return () => {
-      mounted = false;
-    };
-  }, [isSuperAdmin, api]);
+    });
 
-  // Loan Type Report Data
-  const loanTypesData = [
-    {
-      type: 'DAILY',
-      title: 'Daily Micro Loan',
-      activeCount: 142,
-      closedCount: 38,
-      overdueCount: 4,
-      disbursedPaise: 284000000,
-      outstandingPaise: 68000000,
-      collectedPaise: 216000000,
-      efficiency: '98.2%',
-      color: '#0A84FF',
-      icon: 'calendar',
-    },
-    {
-      type: 'WEEKLY',
-      title: 'Weekly Small Business',
-      activeCount: 88,
-      closedCount: 22,
-      overdueCount: 2,
-      disbursedPaise: 264000000,
-      outstandingPaise: 54000000,
-      collectedPaise: 210000000,
-      efficiency: '97.5%',
-      color: '#30D158',
-      icon: 'time',
-    },
-    {
-      type: 'MONTHLY',
-      title: 'Monthly Loan (1-10% ROI)',
-      activeCount: 64,
-      closedCount: 14,
-      overdueCount: 3,
-      disbursedPaise: 320000000,
-      outstandingPaise: 89000000,
-      collectedPaise: 231000000,
-      efficiency: '96.1%',
-      color: '#BF5AF2',
-      icon: 'repeat',
-    },
-    {
-      type: 'TWO_WHEELER',
-      title: 'Two Wheeler Loan',
-      activeCount: 36,
-      closedCount: 8,
-      overdueCount: 1,
-      disbursedPaise: 216000000,
-      outstandingPaise: 72000000,
-      collectedPaise: 144000000,
-      efficiency: '96.7%',
-      color: '#FF9F0A',
-      icon: 'bicycle',
-    },
-    {
-      type: 'FOUR_WHEELER',
-      title: 'Four Wheeler Auto Loan',
-      activeCount: 18,
-      closedCount: 4,
-      overdueCount: 1,
-      disbursedPaise: 450000000,
-      outstandingPaise: 185000000,
-      collectedPaise: 265000000,
-      efficiency: '95.2%',
-      color: '#FF453A',
-      icon: 'car-sport',
-    },
-    {
-      type: 'GOLD',
-      title: 'Gold Bullion Vault (75% LTV)',
-      activeCount: 52,
-      closedCount: 19,
-      overdueCount: 0,
-      disbursedPaise: 390000000,
-      outstandingPaise: 94000000,
-      collectedPaise: 296000000,
-      efficiency: '99.4%',
-      color: '#FFD60A',
-      icon: 'shield-checkmark',
-    },
-    {
-      type: 'SILVER',
-      title: 'Silver Collateral (70% LTV)',
-      activeCount: 29,
-      closedCount: 7,
-      overdueCount: 0,
-      disbursedPaise: 87000000,
-      outstandingPaise: 21000000,
-      collectedPaise: 66000000,
-      efficiency: '98.8%',
-      color: '#8E8E93',
-      icon: 'cube',
-    },
-    {
-      type: 'BUSINESS',
-      title: 'MSME & Commercial Loan',
-      activeCount: 21,
-      closedCount: 5,
-      overdueCount: 1,
-      disbursedPaise: 210000000,
-      outstandingPaise: 62000000,
-      collectedPaise: 148000000,
-      efficiency: '94.6%',
-      color: '#64D2FF',
-      icon: 'briefcase',
-    },
-    {
-      type: 'PROPERTY',
-      title: 'Property Mortgage Loan',
-      activeCount: 11,
-      closedCount: 2,
-      overdueCount: 0,
-      disbursedPaise: 550000000,
-      outstandingPaise: 210000000,
-      collectedPaise: 340000000,
-      efficiency: '97.1%',
-      color: '#5E5CE6',
-      icon: 'home',
-    },
-  ];
+    // Monthly P&L values (prefer backend livePnl when available + add unsynced local expenses)
+    const mInterest = livePnl?.revenue?.interestRevenuePaise ?? localMonthlyInterestPaise;
+    const mPenalty = livePnl?.revenue?.penaltyRevenuePaise ?? localMonthlyPenaltyPaise;
+    const mDocFee = livePnl?.revenue?.processingFeesPaise ?? localDocFeePaise;
+    const mTotalRev = livePnl?.revenue?.totalRevenuePaise ?? (mInterest + mPenalty + mDocFee);
+    const mTotalExp = (livePnl?.expenses?.totalExpensesPaise ?? 0) + localMonthlyExpTotal;
+    const mNetProfit = mTotalRev - mTotalExp;
+    const mMarginPct = mTotalRev > 0 ? ((mNetProfit / mTotalRev) * 100).toFixed(2) : '0.00';
+
+    const byCat = livePnl?.expenses?.byCategory || {};
+    const expRows: Array<{ label: string; amountPaise: number }> = [
+      {
+        label: t('audit.agentSalaries'),
+        amountPaise: (byCat.SALARIES || byCat.SALARY || 0) + (localExpByCat.SALARIES || 0),
+      },
+      {
+        label: t('audit.fuelTravel'),
+        amountPaise: (byCat.TRAVEL || byCat.FUEL || 0) + (localExpByCat.TRAVEL || 0),
+      },
+      {
+        label: t('audit.officeRent'),
+        amountPaise: (byCat.RENT || 0) + (localExpByCat.RENT || 0),
+      },
+      {
+        label: t('audit.stationeries'),
+        amountPaise:
+          (byCat.STATIONERY || byCat.MARKETING || 0) +
+          (localExpByCat.STATIONERY || 0) +
+          (localExpByCat.MARKETING || 0),
+      },
+      {
+        label: t('audit.utilitiesSms'),
+        amountPaise:
+          (byCat.UTILITIES || 0) +
+          (byCat.SMS || 0) +
+          (byCat.TECH || 0) +
+          (byCat.MISC || 0) +
+          (byCat.OTHER || 0) +
+          (localExpByCat.UTILITIES || 0) +
+          (localExpByCat.TECH || 0) +
+          (localExpByCat.MISC || 0),
+      },
+    ];
+    const listedExpSum = expRows.reduce((s, r) => s + r.amountPaise, 0);
+    if (mTotalExp > listedExpSum) {
+      expRows[4].amountPaise += mTotalExp - listedExpSum;
+    }
+
+    // Overall P&L values
+    const oTotalRev =
+      overallPnl?.revenue?.totalRevenuePaise ??
+      (localOverallInterestPaise + localOverallPenaltyPaise + localDocFeePaise);
+    const oTotalExp = (overallPnl?.expenses?.totalExpensesPaise ?? 0) + (overallPnl ? 0 : localOverallExpTotal);
+    const oNetProfit = oTotalRev - oTotalExp;
+    const oMarginPct = oTotalRev > 0 ? ((oNetProfit / oTotalRev) * 100).toFixed(2) : '0.00';
+
+    // 4-Month Historical Trend
+    const trendRows =
+      monthlyTrend.length > 0
+        ? monthlyTrend.slice(0, 4).map((item: any, i: number) => {
+            const rev = item?.revenue?.totalRevenuePaise ?? item?.totalRevenuePaise ?? 0;
+            const exp = item?.expenses?.totalExpensesPaise ?? item?.totalExpensesPaise ?? 0;
+            const prof = item?.profitability?.netProfitPaise ?? (rev - exp);
+            const marg =
+              item?.profitability?.profitMarginPercent !== undefined
+                ? `${Number(item.profitability.profitMarginPercent).toFixed(1)}%`
+                : rev > 0
+                ? `${((prof / rev) * 100).toFixed(1)}%`
+                : '0.0%';
+            const mLabel =
+              item?.label ||
+              item?.monthLabel ||
+              item?.month ||
+              new Date(now.getFullYear(), now.getMonth() - i, 1).toLocaleString('en-US', {
+                month: 'short',
+                year: 'numeric',
+              });
+            return {
+              m: mLabel,
+              rev: formatCompactRupees(rev),
+              exp: formatCompactRupees(exp),
+              profit: formatCompactRupees(prof),
+              margin: marg,
+            };
+          })
+        : [0, 1, 2, 3].map((offset) => {
+            const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+            const prefix = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            let rev = offset === 0 ? mTotalRev : 0;
+            let exp = offset === 0 ? mTotalExp : 0;
+            if (offset > 0) {
+              customers.forEach((c) => {
+                const principal = c.disbursedPrincipalPaise || c.totalLoanPaise || 0;
+                const totalLoan = c.totalLoanPaise || 0;
+                const ratio = totalLoan > 0 ? Math.max(0, totalLoan - principal) / totalLoan : 0;
+                (c.paymentHistory || []).forEach((p) => {
+                  if ((p.collectedAt || '').startsWith(prefix)) {
+                    const pen = p.penaltyPaidPaise || 0;
+                    const intPart = p.interestPaidPaise > 0 ? p.interestPaidPaise : Math.round((p.amountPaise || 0) * ratio);
+                    rev += intPart + pen;
+                  }
+                });
+              });
+              localExpenses.forEach((le) => {
+                if ((le?.expenseDate || '').startsWith(prefix)) {
+                  exp += le?.amountPaise || 0;
+                }
+              });
+            }
+            const prof = rev - exp;
+            return {
+              m: d.toLocaleString('en-US', { month: 'short', year: 'numeric' }),
+              rev: formatCompactRupees(rev),
+              exp: formatCompactRupees(exp),
+              profit: formatCompactRupees(prof),
+              margin: rev > 0 ? `${((prof / rev) * 100).toFixed(1)}%` : '0.0%',
+            };
+          });
+
+    return {
+      currentMonthLabel,
+      monthly: {
+        interestPaise: mInterest,
+        penaltyPaise: mPenalty,
+        docFeePaise: mDocFee,
+        totalRevPaise: mTotalRev,
+        totalExpPaise: mTotalExp,
+        netProfitPaise: mNetProfit,
+        marginPct: mMarginPct,
+        expRows,
+      },
+      overall: {
+        totalRevPaise: oTotalRev,
+        totalExpPaise: oTotalExp,
+        netProfitPaise: oNetProfit,
+        marginPct: oMarginPct,
+      },
+      trendRows,
+    };
+  }, [customers, livePnl, overallPnl, monthlyTrend, localExpenses, t]);
 
   const handleExportPdf = () => {
-    const title = viewTab === 'REPORTS' ? 'Loan Types Portfolio Report' : 'Profit & Loss Statement';
-    const msg = `Official ${title} generated successfully.\nPDF compiled for Shri Amudha Small Finance.`;
-    if (typeof window !== 'undefined' && window.alert) {
-      window.alert(`${title}\n${msg}`);
-    } else {
-      Alert.alert(title, msg);
-    }
+    const isReports = viewTab === 'REPORTS';
+    const docTitle = isReports ? 'Loan Types Portfolio Report' : `Profit & Loss (${pnlPeriod})`;
+    const now = new Date();
+    const activePnl = pnlPeriod === 'MONTHLY' ? pnlMetrics.monthly : pnlMetrics.overall;
+    setPrintJob({
+      title: docTitle,
+      subtitle: 'Audited Executive Statement',
+      referenceNo: `SA-RPT-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`,
+      dateText: now.toLocaleDateString('en-IN'),
+      highlightLabel: isReports ? 'TOTAL ACTIVE PORTFOLIO' : 'NET AUDITED PROFIT',
+      highlightAmount: isReports
+        ? formatPaiseToRupees(portfolioTotals.totalDisbursedPaise, false)
+        : formatPaiseToRupees(activePnl.netProfitPaise, false),
+      printerType: 'PDF',
+      rows: isReports
+        ? [
+            { label: 'Active Borrowers', value: String(customers.length), bold: true },
+            { label: 'Disbursed Portfolio', value: formatPaiseToRupees(portfolioTotals.totalDisbursedPaise, false) },
+            { label: 'Outstanding Balance', value: formatPaiseToRupees(portfolioTotals.totalOutstandingPaise, false) },
+            { label: 'Total Collected', value: formatPaiseToRupees(portfolioTotals.totalCollectedPaise, false) },
+            { label: 'Recovery Efficiency', value: portfolioTotals.efficiency, bold: true },
+          ]
+        : [
+            { label: 'Period Scope', value: pnlPeriod === 'MONTHLY' ? pnlMetrics.currentMonthLabel : 'OVERALL INCEPTION', bold: true },
+            { label: 'Interest + Fees', value: formatPaiseToRupees(activePnl.totalRevPaise, false) },
+            { label: 'Operating Expenses', value: formatPaiseToRupees(activePnl.totalExpPaise, false) },
+            { label: 'Net Margin', value: `${activePnl.marginPct}%`, bold: true },
+            { label: 'Authorized By', value: user?.fullName || 'Super Admin' },
+          ],
+      footerNote: 'AUDITED & PRINTED',
+    });
   };
 
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title="Audit & Analysis"
-        subtitle="Portfolio Intelligence & Audited P&L"
+        title={t('audit.title')}
+        subtitle={t('audit.subtitle')}
         onBack={() => router.back()}
       />
 
@@ -219,7 +411,7 @@ export default function ReportsAndPnlScreen() {
                 },
               ]}
             >
-              Loan Breakdown
+              {t('audit.loanBreakdown')}
             </Text>
           </TouchableOpacity>
 
@@ -249,7 +441,7 @@ export default function ReportsAndPnlScreen() {
                 },
               ]}
             >
-              Profit & Loss
+              {t('audit.profitLoss')}
             </Text>
           </TouchableOpacity>
         </View>
@@ -271,29 +463,37 @@ export default function ReportsAndPnlScreen() {
                 </View>
                 <View style={[styles.livePill, { backgroundColor: 'rgba(21, 128, 61, 0.20)' }]}>
                   <View style={[styles.liveDot, { backgroundColor: '#4ADE80' }]} />
-                  <Text style={[styles.livePillText, { color: '#4ADE80' }]}>VERIFIED LEDGER</Text>
+                  <Text style={[styles.livePillText, { color: '#4ADE80' }]}>{t('audit.verifiedLedger')}</Text>
                 </View>
               </View>
 
-              <Text style={[styles.heroSub, { color: '#A1A1A6', marginTop: spacing[3] }]}>TOTAL ACTIVE PORTFOLIO</Text>
-              <Text style={[styles.heroVal, { color: '#FFFFFF' }]}>₹2,77,10,000</Text>
+              <Text style={[styles.heroSub, { color: '#A1A1A6', marginTop: spacing[3] }]}>{t('audit.totalPortfolio')}</Text>
+              <Text style={[styles.heroVal, { color: '#FFFFFF' }]}>
+                {formatPaiseToRupees(portfolioTotals.totalDisbursedPaise, false)}
+              </Text>
 
               <View style={[styles.heroStatsRow, { borderTopColor: 'rgba(255, 255, 255, 0.12)' }]}>
                 <View style={styles.heroStatItem}>
-                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>Disbursed</Text>
-                  <Text style={[styles.miniVal, { color: '#FFFFFF' }]}>₹2.77 Cr</Text>
+                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>{t('audit.disbursed')}</Text>
+                  <Text style={[styles.miniVal, { color: '#FFFFFF' }]}>
+                    {formatPaiseToRupees(portfolioTotals.totalDisbursedPaise, false)}
+                  </Text>
                 </View>
                 <View style={styles.heroStatItem}>
-                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>Outstanding</Text>
-                  <Text style={[styles.miniVal, { color: '#FBBF24' }]}>₹84.50 L</Text>
+                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>{t('audit.outstanding')}</Text>
+                  <Text style={[styles.miniVal, { color: '#FBBF24' }]}>
+                    {formatPaiseToRupees(portfolioTotals.totalOutstandingPaise, false)}
+                  </Text>
                 </View>
                 <View style={styles.heroStatItem}>
-                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>Collected</Text>
-                  <Text style={[styles.miniVal, { color: '#4ADE80' }]}>₹1.92 Cr</Text>
+                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>{t('audit.collected')}</Text>
+                  <Text style={[styles.miniVal, { color: '#4ADE80' }]}>
+                    {formatPaiseToRupees(portfolioTotals.totalCollectedPaise, false)}
+                  </Text>
                 </View>
                 <View style={styles.heroStatItem}>
-                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>Efficiency</Text>
-                  <Text style={[styles.miniVal, { color: '#6EA8FF' }]}>97.2%</Text>
+                  <Text style={[styles.miniLabel, { color: '#A1A1A6' }]}>{t('audit.efficiency')}</Text>
+                  <Text style={[styles.miniVal, { color: '#6EA8FF' }]}>{portfolioTotals.efficiency}</Text>
                 </View>
               </View>
             </Card>
@@ -301,14 +501,14 @@ export default function ReportsAndPnlScreen() {
             <View style={styles.sectionHeaderRow}>
               <View>
                 <Text style={[styles.sectionHeading, { color: colors.charcoal }]}>
-                  Loan Categories
+                  {t('audit.loanCategories')}
                 </Text>
                 <Text style={[styles.sectionSubheading, { color: colors.textSecondary }]}>
-                  9 Active Product Portfolios
+                  {t('audit.activePortfoliosSub')}
                 </Text>
               </View>
               <Button
-                title="Export PDF"
+                title={t('audit.exportPdf')}
                 size="sm"
                 variant="outline"
                 icon={<Ionicons name="document-text-outline" size={15} color={colors.primary} />}
@@ -333,7 +533,7 @@ export default function ReportsAndPnlScreen() {
                       {item.title}
                     </Text>
                     <Text style={[styles.catSub, { color: colors.textSecondary }]} numberOfLines={1}>
-                      {item.activeCount} active loans • {item.overdueCount} overdue
+                      {item.activeCount} {t('audit.activeLoans')} • {item.overdueCount} {t('audit.overdue')}
                     </Text>
                   </View>
                   <Badge label={`${item.efficiency}`} variant="success" />
@@ -341,19 +541,19 @@ export default function ReportsAndPnlScreen() {
 
                 <View style={[styles.catMetricsRow, { borderTopColor: colors.separator }]}>
                   <View style={styles.catMetricCol}>
-                    <Text style={[styles.metricLbl, { color: colors.textSecondary }]}>Disbursed</Text>
+                    <Text style={[styles.metricLbl, { color: colors.textSecondary }]}>{t('audit.disbursed')}</Text>
                     <Text style={[styles.metricAmt, { color: colors.charcoal }]}>
                       {formatPaiseToRupees(item.disbursedPaise)}
                     </Text>
                   </View>
                   <View style={styles.catMetricCol}>
-                    <Text style={[styles.metricLbl, { color: colors.textSecondary }]}>Outstanding</Text>
+                    <Text style={[styles.metricLbl, { color: colors.textSecondary }]}>{t('audit.outstanding')}</Text>
                     <Text style={[styles.metricAmt, { color: colors.warning }]}>
                       {formatPaiseToRupees(item.outstandingPaise)}
                     </Text>
                   </View>
                   <View style={styles.catMetricCol}>
-                    <Text style={[styles.metricLbl, { color: colors.textSecondary }]}>Collected</Text>
+                    <Text style={[styles.metricLbl, { color: colors.textSecondary }]}>{t('audit.collected')}</Text>
                     <Text style={[styles.metricAmt, { color: colors.success }]}>
                       {formatPaiseToRupees(item.collectedPaise)}
                     </Text>
@@ -371,12 +571,12 @@ export default function ReportsAndPnlScreen() {
               <Ionicons name="lock-closed" size={32} color={colors.warning} />
             </View>
             <Text style={[styles.lockTitle, { color: colors.charcoal }]}>
-              Executive Audit Restricted
+              {t('audit.restrictedTitle')}
             </Text>
             <Text style={[styles.lockDesc, { color: colors.textSecondary }]}>
-              Access to profit margins, branch expenditure statements, and corporate balance audits is strictly reserved for the Super Admin.
+              {t('audit.restrictedDesc')}
             </Text>
-            <Badge label="Super Admin Clearance Required" variant="warning" style={{ marginTop: spacing[3] }} />
+            <Badge label={t('audit.superAdminRequired')} variant="warning" style={{ marginTop: spacing[3] }} />
           </Card>
         )}
 
@@ -404,7 +604,7 @@ export default function ReportsAndPnlScreen() {
                     },
                   ]}
                 >
-                  Monthly P&L
+                  {t('audit.monthlyPnl')}
                 </Text>
               </TouchableOpacity>
 
@@ -428,7 +628,7 @@ export default function ReportsAndPnlScreen() {
                     },
                   ]}
                 >
-                  Cumulative Inception
+                  {t('audit.cumulativeInception')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -439,105 +639,118 @@ export default function ReportsAndPnlScreen() {
                 <Card variant="gold" style={styles.pnlHeroCard}>
                   <View style={styles.heroHeaderRow}>
                     <Text style={[styles.pnlHeroLabel, { color: colors.textSecondary }]}>
-                      NET AUDITED PROFIT (OCTOBER 2026)
+                      {t('audit.netAuditedProfit')} ({pnlMetrics.currentMonthLabel})
                     </Text>
-                    <Badge label="69.64% Margin" variant="success" />
+                    <Badge
+                      label={`${pnlMetrics.monthly.marginPct}% ${t('audit.marginSuffix')}`}
+                      variant={pnlMetrics.monthly.netProfitPaise >= 0 ? 'success' : 'danger'}
+                    />
                   </View>
-                  <Text style={[styles.pnlHeroAmount, { color: colors.charcoal }]}>₹2,42,800</Text>
-                  <Text style={[styles.pnlHeroStatus, { color: colors.success }]}>
-                    ● Financial Health: HIGHLY PROFITABLE
+                  <Text style={[styles.pnlHeroAmount, { color: colors.charcoal }]}>
+                    {formatPaiseToRupees(pnlMetrics.monthly.netProfitPaise, false)}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.pnlHeroStatus,
+                      {
+                        color:
+                          pnlMetrics.monthly.netProfitPaise > 0
+                            ? colors.success
+                            : pnlMetrics.monthly.netProfitPaise === 0
+                            ? colors.textSecondary
+                            : colors.error,
+                      },
+                    ]}
+                  >
+                    {pnlMetrics.monthly.netProfitPaise > 0
+                      ? t('audit.highlyProfitable')
+                      : pnlMetrics.monthly.netProfitPaise === 0
+                      ? 'Break-Even / No Receipts Logged Yet'
+                      : 'Net Operating Deficit'}
                   </Text>
                 </Card>
 
                 {/* Revenue Breakdown - Inset Grouped */}
                 <Text style={[styles.sectionHeading, { color: colors.charcoal, marginTop: spacing[4], marginBottom: spacing[2] }]}>
-                  Revenue & Inflows
+                  {t('audit.revenueInflows')}
                 </Text>
                 <Card style={styles.insetCard}>
                   <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
                     <View style={styles.pnlItemLeft}>
                       <View style={[styles.bulletDot, { backgroundColor: colors.success }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Interest Accrued</Text>
+                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>{t('audit.interestAccrued')}</Text>
                     </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.success }]}>+ ₹3,14,500</Text>
+                    <Text style={[styles.pnlItemVal, { color: colors.success }]}>
+                      + {formatPaiseToRupees(pnlMetrics.monthly.interestPaise, false)}
+                    </Text>
                   </View>
                   <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
                     <View style={styles.pnlItemLeft}>
                       <View style={[styles.bulletDot, { backgroundColor: colors.success }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Late Penalties</Text>
+                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>{t('audit.latePenalties')}</Text>
                     </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.success }]}>+ ₹18,400</Text>
+                    <Text style={[styles.pnlItemVal, { color: colors.success }]}>
+                      + {formatPaiseToRupees(pnlMetrics.monthly.penaltyPaise, false)}
+                    </Text>
                   </View>
                   <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
                     <View style={styles.pnlItemLeft}>
                       <View style={[styles.bulletDot, { backgroundColor: colors.success }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Documentation Fee (5%)</Text>
+                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>{t('audit.docFee')}</Text>
                     </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.success }]}>+ ₹15,725</Text>
+                    <Text style={[styles.pnlItemVal, { color: colors.success }]}>
+                      + {formatPaiseToRupees(pnlMetrics.monthly.docFeePaise, false)}
+                    </Text>
                   </View>
                   <View style={[styles.pnlItemRow, { borderBottomWidth: 0, paddingTop: spacing[3] }]}>
-                    <Text style={[styles.pnlTotalLabel, { color: colors.charcoal }]}>Total Monthly Revenue</Text>
-                    <Text style={[styles.pnlTotalVal, { color: colors.success }]}>₹3,48,625</Text>
+                    <Text style={[styles.pnlTotalLabel, { color: colors.charcoal }]}>{t('audit.totalMonthlyRev')}</Text>
+                    <Text style={[styles.pnlTotalVal, { color: colors.success }]}>
+                      {formatPaiseToRupees(pnlMetrics.monthly.totalRevPaise, false)}
+                    </Text>
                   </View>
                 </Card>
 
                 {/* Operational Expenses */}
-                <Text style={[styles.sectionHeading, { color: colors.charcoal, marginTop: spacing[4], marginBottom: spacing[2] }]}>
-                  Operating Expenditure
-                </Text>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing[4], marginBottom: spacing[2] }}>
+                  <Text style={[styles.sectionHeading, { color: colors.charcoal }]}>
+                    {t('audit.operatingExp')}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => router.push('/expenses')}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.primarySoft }}
+                  >
+                    <Ionicons name="add-circle-outline" size={14} color={colors.primary} />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                      Manage Expenses
+                    </Text>
+                  </TouchableOpacity>
+                </View>
                 <Card style={styles.insetCard}>
-                  <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
-                    <View style={styles.pnlItemLeft}>
-                      <View style={[styles.bulletDot, { backgroundColor: colors.textSecondary }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Field Agent Salaries</Text>
+                  {pnlMetrics.monthly.expRows.map((expRow) => (
+                    <View key={expRow.label} style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
+                      <View style={styles.pnlItemLeft}>
+                        <View style={[styles.bulletDot, { backgroundColor: colors.textSecondary }]} />
+                        <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>{expRow.label}</Text>
+                      </View>
+                      <Text style={[styles.pnlItemVal, { color: colors.charcoal }]}>
+                        − {formatPaiseToRupees(expRow.amountPaise, false)}
+                      </Text>
                     </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.charcoal }]}>− ₹65,000</Text>
-                  </View>
-                  <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
-                    <View style={styles.pnlItemLeft}>
-                      <View style={[styles.bulletDot, { backgroundColor: colors.textSecondary }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Fuel & Travel Allowance</Text>
-                    </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.charcoal }]}>− ₹18,500</Text>
-                  </View>
-                  <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
-                    <View style={styles.pnlItemLeft}>
-                      <View style={[styles.bulletDot, { backgroundColor: colors.textSecondary }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Branch Office Rent</Text>
-                    </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.charcoal }]}>− ₹15,000</Text>
-                  </View>
-                  <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
-                    <View style={styles.pnlItemLeft}>
-                      <View style={[styles.bulletDot, { backgroundColor: colors.textSecondary }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Thermal Paper & Stationeries</Text>
-                    </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.charcoal }]}>− ₹4,500</Text>
-                  </View>
-                  <View style={[styles.pnlItemRow, { borderBottomColor: colors.separator }]}>
-                    <View style={styles.pnlItemLeft}>
-                      <View style={[styles.bulletDot, { backgroundColor: colors.textSecondary }]} />
-                      <Text style={[styles.pnlItemLabel, { color: colors.charcoal }]}>Utilities & SMS Gateway</Text>
-                    </View>
-                    <Text style={[styles.pnlItemVal, { color: colors.charcoal }]}>− ₹2,825</Text>
-                  </View>
+                  ))}
                   <View style={[styles.pnlItemRow, { borderBottomWidth: 0, paddingTop: spacing[3] }]}>
-                    <Text style={[styles.pnlTotalLabel, { color: colors.charcoal }]}>Total Operating Expenses</Text>
-                    <Text style={[styles.pnlTotalVal, { color: colors.charcoal }]}>₹1,05,825</Text>
+                    <Text style={[styles.pnlTotalLabel, { color: colors.charcoal }]}>{t('audit.totalOpExp')}</Text>
+                    <Text style={[styles.pnlTotalVal, { color: colors.charcoal }]}>
+                      {formatPaiseToRupees(pnlMetrics.monthly.totalExpPaise, false)}
+                    </Text>
                   </View>
                 </Card>
 
-                {/* 12-Month Historical Trend Preview */}
+                {/* 4-Month Historical Trend */}
                 <Text style={[styles.sectionHeading, { color: colors.charcoal, marginTop: spacing[4], marginBottom: spacing[2] }]}>
-                  Historical Performance (4 Quarters)
+                  {t('audit.historicalPerf')}
                 </Text>
                 <Card style={styles.insetCard}>
-                  {[
-                    { m: 'Oct 2026', rev: '₹3.48 L', exp: '₹1.05 L', profit: '₹2.42 L', margin: '69.6%' },
-                    { m: 'Sep 2026', rev: '₹3.32 L', exp: '₹1.02 L', profit: '₹2.30 L', margin: '69.2%' },
-                    { m: 'Aug 2026', rev: '₹3.18 L', exp: '₹0.98 L', profit: '₹2.20 L', margin: '69.1%' },
-                    { m: 'Jul 2026', rev: '₹3.04 L', exp: '₹0.95 L', profit: '₹2.09 L', margin: '68.7%' },
-                  ].map((row, idx, arr) => (
+                  {pnlMetrics.trendRows.map((row, idx, arr) => (
                     <View
                       key={row.m}
                       style={[
@@ -564,50 +777,56 @@ export default function ReportsAndPnlScreen() {
               <View>
                 <Card variant="hero" style={styles.heroCard}>
                   <View style={styles.heroHeaderRow}>
-                    <Text style={[styles.heroSub, { color: colors.textSecondary }]}>CUMULATIVE PROFIT (INCEPTION)</Text>
-                    <Badge label="69.85% Net Margin" variant="success" />
+                    <Text style={[styles.heroSub, { color: colors.textSecondary }]}>{t('audit.cumulativeProfit')}</Text>
+                    <Badge
+                      label={`${pnlMetrics.overall.marginPct}% ${t('audit.netMargin')}`}
+                      variant={pnlMetrics.overall.netProfitPaise >= 0 ? 'success' : 'danger'}
+                    />
                   </View>
-                  <Text style={[styles.heroVal, { color: colors.charcoal }]}>₹29,20,000</Text>
+                  <Text style={[styles.heroVal, { color: colors.charcoal }]}>
+                    {formatPaiseToRupees(pnlMetrics.overall.netProfitPaise, false)}
+                  </Text>
 
                   <View style={[styles.heroStatsRow, { borderTopColor: colors.separator }]}>
                     <View style={styles.heroStatItem}>
-                      <Text style={[styles.miniLabel, { color: colors.textSecondary }]}>Total Revenue</Text>
-                      <Text style={[styles.miniVal, { color: colors.success }]}>₹41.80 L</Text>
+                      <Text style={[styles.miniLabel, { color: colors.textSecondary }]}>{t('audit.totalRevenue')}</Text>
+                      <Text style={[styles.miniVal, { color: colors.success }]}>
+                        {formatCompactRupees(pnlMetrics.overall.totalRevPaise)}
+                      </Text>
                     </View>
                     <View style={styles.heroStatItem}>
-                      <Text style={[styles.miniLabel, { color: colors.textSecondary }]}>Total Expenses</Text>
-                      <Text style={[styles.miniVal, { color: colors.error }]}>₹12.60 L</Text>
+                      <Text style={[styles.miniLabel, { color: colors.textSecondary }]}>{t('audit.totalExpenses')}</Text>
+                      <Text style={[styles.miniVal, { color: colors.error }]}>
+                        {formatCompactRupees(pnlMetrics.overall.totalExpPaise)}
+                      </Text>
                     </View>
                     <View style={styles.heroStatItem}>
-                      <Text style={[styles.miniLabel, { color: colors.textSecondary }]}>Net Margin</Text>
-                      <Text style={[styles.miniVal, { color: colors.primary }]}>69.85%</Text>
+                      <Text style={[styles.miniLabel, { color: colors.textSecondary }]}>{t('audit.netMargin')}</Text>
+                      <Text style={[styles.miniVal, { color: colors.primary }]}>
+                        {pnlMetrics.overall.marginPct}%
+                      </Text>
                     </View>
                   </View>
                 </Card>
 
                 <Text style={[styles.sectionHeading, { color: colors.charcoal, marginTop: spacing[4], marginBottom: spacing[2] }]}>
-                  Category Revenue Contribution
+                  {t('audit.catContribution')}
                 </Text>
                 <Card style={styles.insetCard}>
-                  {[
-                    { cat: 'Daily Loans', rev: '₹12,40,000', margin: '71.2%' },
-                    { cat: 'Weekly Loans', rev: '₹9,80,000', margin: '70.5%' },
-                    { cat: 'Monthly Loans (10% ROI)', rev: '₹8,50,000', margin: '68.4%' },
-                    { cat: 'Gold Bullion Loans', rev: '₹5,60,000', margin: '74.1%' },
-                    { cat: 'Silver Bullion Loans', rev: '₹1,90,000', margin: '72.8%' },
-                    { cat: 'Vehicle Loans (2W / 4W)', rev: '₹3,60,000', margin: '66.9%' },
-                  ].map((item, idx, arr) => (
+                  {loanTypesData.slice(0, 7).map((item, idx, arr) => (
                     <View
-                      key={item.cat}
+                      key={item.type}
                       style={[
                         styles.trendRow,
                         idx < arr.length - 1 && { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.separator },
                       ]}
                     >
-                      <Text style={[styles.trendMonth, { color: colors.charcoal }]}>{item.cat}</Text>
+                      <Text style={[styles.trendMonth, { color: colors.charcoal }]}>{item.title}</Text>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: spacing[2] }}>
-                        <Text style={[styles.trendProfit, { color: colors.success }]}>{item.rev}</Text>
-                        <Badge label={item.margin} variant="primary" />
+                        <Text style={[styles.trendProfit, { color: colors.success }]}>
+                          {formatPaiseToRupees(item.collectedPaise, false)}
+                        </Text>
+                        <Badge label={item.efficiency} variant="primary" />
                       </View>
                     </View>
                   ))}
@@ -616,7 +835,7 @@ export default function ReportsAndPnlScreen() {
             )}
 
             <Button
-              title="Print Official P&L Statement (PDF)"
+              title={t('audit.printPnlPdf')}
               variant="primary"
               icon={<Ionicons name="print" size={17} color={colors.onPrimary} />}
               onPress={handleExportPdf}
@@ -625,6 +844,12 @@ export default function ReportsAndPnlScreen() {
           </View>
         )}
       </ScrollView>
+
+      <ThermalPrintModal
+        visible={!!printJob}
+        job={printJob}
+        onClose={() => setPrintJob(null)}
+      />
     </View>
   );
 }

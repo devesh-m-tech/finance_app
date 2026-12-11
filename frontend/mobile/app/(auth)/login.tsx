@@ -11,14 +11,16 @@ import {
   Alert,
   Animated,
   Image,
+  ActivityIndicator,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { useAuth } from '../../features/auth/AuthContext';
+import { useAuth, DUMMY_LOGIN_ACCOUNTS, DummyAccountDefinition } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
 import { Button } from '../../components/Button';
 import { Input } from '../../components/Input';
 import { ThemeToggle } from '../../components/ThemeToggle';
@@ -28,8 +30,9 @@ import { spacing, radii } from '@shared/theme/spacing';
 export default function LoginScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { login, isLoading } = useAuth();
+  const { login, loginDemoAccount, isLoading } = useAuth();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
 
   const [authMode, setAuthMode] = useState<'password' | 'pin'>('password');
   const [username, setUsername] = useState('');
@@ -37,6 +40,7 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [activeDummyUser, setActiveDummyUser] = useState<string | null>(null);
 
   // Forgot Password / Recovery Modal State
   const [recoveryModalVisible, setRecoveryModalVisible] = useState(false);
@@ -116,6 +120,14 @@ export default function LoginScreen() {
         if (pn) await Storage.setItem('@biometric_saved_pin', pn);
         router.replace('/(tabs)');
       } else {
+        const isKnownDemo = DUMMY_LOGIN_ACCOUNTS.some((a) => a.username === u.toLowerCase());
+        if (isKnownDemo) {
+          const demoRes = await loginDemoAccount(u.toLowerCase());
+          if (demoRes.success) {
+            router.replace('/(tabs)');
+            return;
+          }
+        }
         setErrorMsg(res.error || 'Biometric sign in could not be verified.');
       }
     } catch (err: any) {
@@ -243,6 +255,27 @@ export default function LoginScreen() {
     }
   };
 
+  const handleDummyLogin = async (account: DummyAccountDefinition) => {
+    setErrorMsg(null);
+    setUsername(account.username);
+    setPassword(account.password);
+    setPin(account.pin);
+    setActiveDummyUser(account.username);
+
+    try {
+      const res = await loginDemoAccount(account.username);
+      if (res.success) {
+        router.replace('/(tabs)');
+      } else {
+        setErrorMsg(res.error || 'Unable to sign in with selected role.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Demo login failed.');
+    } finally {
+      setActiveDummyUser(null);
+    }
+  };
+
   const handleRecoverySubmit = () => {
     if (!recoveryEmail.trim()) {
       Alert.alert('Required', 'Please enter your registered official email or mobile.');
@@ -298,10 +331,10 @@ export default function LoginScreen() {
 
           {/* Heading & Subtitle */}
           <Text style={[styles.cardTitle, { color: isDark ? '#F5F5F5' : '#111827' }]}>
-            Sign in to your account
+            {t('login.title')}
           </Text>
           <Text style={[styles.cardSubtitle, { color: isDark ? '#A1A1AA' : '#6B7280' }]}>
-            Enter your registered email to access your account
+            {t('login.subtitle')}
           </Text>
 
           {/* Optional Mode Selector: Password vs Quick PIN */}
@@ -340,7 +373,7 @@ export default function LoginScreen() {
                   },
                 ]}
               >
-                Password
+                {t('login.passwordMode')}
               </Text>
             </TouchableOpacity>
 
@@ -370,7 +403,7 @@ export default function LoginScreen() {
                   },
                 ]}
               >
-                4-Digit Field PIN
+                {t('login.pinMode')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -394,7 +427,7 @@ export default function LoginScreen() {
           {/* Email Address / Username Field with Mail Icon */}
           <View style={styles.fieldWrapper}>
             <Text style={[styles.fieldLabel, { color: isDark ? '#E4E4E7' : '#374151' }]}>
-              Email Address <Text style={styles.requiredAsterisk}>*</Text>
+              {t('login.emailLabel')} <Text style={styles.requiredAsterisk}>*</Text>
             </Text>
             <Input
               label=""
@@ -404,7 +437,7 @@ export default function LoginScreen() {
                 setErrorMsg(null);
               }}
               autoCapitalize="none"
-              placeholder="name@company.com"
+              placeholder={t('login.emailPlaceholder')}
               leftAccessory={
                 <Ionicons name="mail-outline" size={18} color={isDark ? '#71717A' : '#9CA3AF'} />
               }
@@ -415,7 +448,7 @@ export default function LoginScreen() {
           {/* Password or PIN Field with Lock Icon and Eye Toggle */}
           <View style={[styles.fieldWrapper, { marginTop: spacing[3] }]}>
             <Text style={[styles.fieldLabel, { color: isDark ? '#E4E4E7' : '#374151' }]}>
-              {authMode === 'password' ? 'Password' : 'Field PIN'} <Text style={styles.requiredAsterisk}>*</Text>
+              {authMode === 'password' ? t('login.passwordLabel') : t('login.pinLabel')} <Text style={styles.requiredAsterisk}>*</Text>
             </Text>
             {authMode === 'password' ? (
               <Input
@@ -471,7 +504,7 @@ export default function LoginScreen() {
               activeOpacity={0.7}
             >
               <Text style={[styles.forgotText, { color: isDark ? '#F5C542' : '#0066FF' }]}>
-                Forgot Password or PIN?
+                {t('login.forgotLink')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -488,7 +521,7 @@ export default function LoginScreen() {
             activeOpacity={0.85}
           >
             <Text style={[styles.signInBtnText, { color: isDark ? '#111111' : '#FFFFFF' }]}>
-              {isLoading && !isBiometricScanning ? 'Signing in...' : 'Sign in'}
+              {isLoading && !isBiometricScanning ? t('login.signingIn') : t('login.signIn')}
             </Text>
           </TouchableOpacity>
 
@@ -516,7 +549,7 @@ export default function LoginScreen() {
                 style={{ marginRight: 8 }}
               />
               <Text style={[styles.biometricBtnText, { color: isDark ? '#FFFFFF' : '#111827' }]}>
-                {isBiometricScanning ? 'Scanning Biometrics...' : 'Sign in with Biometrics / FaceID'}
+                {isBiometricScanning ? t('login.biometricScanning') : t('login.biometricBtn')}
               </Text>
             </View>
           </TouchableOpacity>
@@ -526,15 +559,147 @@ export default function LoginScreen() {
             <View style={styles.sslBadgeRow}>
               <Ionicons name="shield-checkmark" size={14} color="#10B981" style={{ marginRight: 6 }} />
               <Text style={[styles.sslBadgeText, { color: isDark ? '#A1A1AA' : '#6B7280' }]}>
-                Protected by Enterprise 256-Bit SSL
+                {t('login.sslBadge')}
               </Text>
             </View>
             <Text style={[styles.copyrightSubtext, { color: isDark ? '#71717A' : '#9CA3AF' }]}>
-              © 2026 VELNEX GROW • All Rights Reserved
+              {t('login.copyright')}
             </Text>
             <Text style={[styles.orgSubtext, { color: isDark ? '#D4AF37' : '#A67C24' }]}>
-              SHRI AMUDHA SMALL FINANCE
+              {t('app.fullName')}
             </Text>
+          </View>
+        </View>
+
+        {/* 1-Tap Dummy Quick Login Section (All Roles) */}
+        <View
+          style={[
+            styles.dummySectionCard,
+            {
+              backgroundColor: isDark ? '#141414' : '#FFFFFF',
+              borderColor: isDark ? 'rgba(212, 175, 55, 0.25)' : '#E5E7EB',
+            },
+          ]}
+        >
+          <View style={styles.dummyHeaderRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="flash" size={15} color={isDark ? '#F5C542' : '#0066FF'} />
+              <Text style={[styles.dummySectionTitle, { color: isDark ? '#F5F5F5' : '#111827' }]}>
+                {t('login.dummyTitle')}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.dummyHintPill,
+                { backgroundColor: isDark ? 'rgba(212, 175, 55, 0.14)' : '#EFF6FF' },
+              ]}
+            >
+              <Text style={[styles.dummyHintText, { color: isDark ? '#F5C542' : '#0066FF' }]}>
+                {t('login.dummyTapBadge')}
+              </Text>
+            </View>
+          </View>
+
+          <Text style={[styles.dummySectionSub, { color: isDark ? '#A1A1AA' : '#6B7280' }]}>
+            {t('login.dummySub')}
+          </Text>
+
+          <View style={styles.dummyList}>
+            {DUMMY_LOGIN_ACCOUNTS.map((acc) => {
+              const isBusy = activeDummyUser === acc.username;
+              const isSelected = username === acc.username;
+              return (
+                <TouchableOpacity
+                  key={acc.id}
+                  style={[
+                    styles.dummyRoleCard,
+                    {
+                      backgroundColor: isSelected
+                        ? isDark
+                          ? 'rgba(212, 175, 55, 0.14)'
+                          : '#F0F7FF'
+                        : isDark
+                        ? '#1C1C1E'
+                        : '#F9FAFB',
+                      borderColor: isSelected
+                        ? acc.accentColor
+                        : isDark
+                        ? '#2E2E32'
+                        : '#E5E7EB',
+                    },
+                  ]}
+                  onPress={() => handleDummyLogin(acc)}
+                  disabled={isLoading || isBiometricScanning || activeDummyUser !== null}
+                  activeOpacity={0.78}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Quick login as ${acc.shortLabel}`}
+                >
+                  <View
+                    style={[
+                      styles.dummyRoleAvatar,
+                      { backgroundColor: `${acc.accentColor}20`, borderColor: `${acc.accentColor}55` },
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        acc.role === 'SUPER_ADMIN'
+                          ? 'shield-checkmark'
+                          : acc.role === 'MANAGER'
+                          ? 'briefcase'
+                          : 'person'
+                      }
+                      size={18}
+                      color={acc.accentColor}
+                    />
+                  </View>
+
+                  <View style={styles.dummyRoleInfo}>
+                    <View style={styles.dummyRoleTopRow}>
+                      <Text
+                        style={[styles.dummyRoleName, { color: isDark ? '#FFFFFF' : '#111827' }]}
+                        numberOfLines={1}
+                      >
+                        {acc.shortLabel}
+                      </Text>
+                      <View
+                        style={[
+                          styles.dummyRoleBadge,
+                          { backgroundColor: `${acc.accentColor}22` },
+                        ]}
+                      >
+                        <Text style={[styles.dummyRoleBadgeText, { color: acc.accentColor }]}>
+                          {acc.badgeLabel}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text
+                      style={[styles.dummyRoleDesc, { color: isDark ? '#A1A1AA' : '#6B7280' }]}
+                      numberOfLines={1}
+                    >
+                      {acc.subtitle}
+                    </Text>
+                    <Text
+                      style={[styles.dummyRoleCreds, { color: isDark ? '#71717A' : '#9CA3AF' }]}
+                      numberOfLines={1}
+                    >
+                      ID: {acc.username} • PIN: {acc.pin}
+                    </Text>
+                  </View>
+
+                  <View style={styles.dummyRoleAction}>
+                    {isBusy ? (
+                      <ActivityIndicator size="small" color={acc.accentColor} />
+                    ) : (
+                      <Ionicons
+                        name="arrow-forward-circle"
+                        size={22}
+                        color={isSelected ? acc.accentColor : isDark ? '#71717A' : '#9CA3AF'}
+                      />
+                    )}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         </View>
 
@@ -546,7 +711,7 @@ export default function LoginScreen() {
         >
           <Ionicons name="shield-checkmark-outline" size={13} color={colors.textSecondary} />
           <Text style={[styles.legalFooterText, { color: colors.textSecondary }]}>
-            Privacy Policy & RBI Digital Lending Terms
+            {t('login.privacyLink')}
           </Text>
         </TouchableOpacity>
       </ScrollView>
@@ -573,15 +738,15 @@ export default function LoginScreen() {
                 <Ionicons name="key-outline" size={24} color="#D4AF37" />
               </View>
               <Text style={[styles.modalTitle, { color: colors.charcoal }]}>
-                Account Recovery
+                {t('login.recoveryTitle')}
               </Text>
               <Text style={[styles.modalDesc, { color: colors.textSecondary }]}>
-                Enter your official registered email address or employee code to receive a secure password reset token.
+                {t('login.recoveryDesc')}
               </Text>
             </View>
 
             <Input
-              label="Official Email / Employee Code"
+              label={t('login.recoveryInput')}
               value={recoveryEmail}
               onChangeText={setRecoveryEmail}
               autoCapitalize="none"
@@ -590,13 +755,13 @@ export default function LoginScreen() {
 
             <View style={styles.modalActions}>
               <Button
-                title="Cancel"
+                title={t('actions.cancel')}
                 variant="secondary"
                 onPress={() => setRecoveryModalVisible(false)}
                 style={{ flex: 1 }}
               />
               <Button
-                title={recoverySubmitted ? 'Dispatching...' : 'Send Recovery Token'}
+                title={recoverySubmitted ? t('login.dispatching') : t('login.sendToken')}
                 variant="primary"
                 loading={recoverySubmitted}
                 onPress={handleRecoverySubmit}
@@ -675,30 +840,30 @@ export default function LoginScreen() {
 
               <Text style={[styles.modalTitle, { color: colors.charcoal }]}>
                 {biometricModalStep === 'success'
-                  ? 'Biometric Verified!'
+                  ? t('login.biometricVerifiedTitle')
                   : biometricModalStep === 'scanning'
-                  ? 'Scanning Fingerprint...'
-                  : 'Biometric Authentication'}
+                  ? t('login.biometricScanningTitle')
+                  : t('login.biometricModalTitle')}
               </Text>
               <Text style={[styles.modalDesc, { color: colors.textSecondary }]}>
                 {biometricModalStep === 'success'
-                  ? 'Identity confirmed. Signing into Shri Amudha Finance...'
+                  ? t('login.signingIn')
                   : biometricModalStep === 'scanning'
-                  ? 'Hold your finger steadily on the sensor to authenticate'
-                  : 'Touch the device sensor or press "Scan Fingerprint" below to sign in.'}
+                  ? t('login.biometricScanningTitle')
+                  : t('login.biometricModalDesc')}
               </Text>
             </View>
 
             {biometricModalStep === 'idle' && (
               <View style={styles.modalActions}>
                 <Button
-                  title="Cancel"
+                  title={t('actions.cancel')}
                   variant="secondary"
                   onPress={() => setShowBiometricModal(false)}
                   style={{ flex: 1 }}
                 />
                 <Button
-                  title="Scan Fingerprint"
+                  title={t('login.scanFingerprint')}
                   variant="primary"
                   onPress={handleSimulatedScan}
                   style={{ flex: 1.5 }}
@@ -982,5 +1147,102 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
+  },
+
+  // 1-Tap Dummy Quick Login Section
+  dummySectionCard: {
+    width: '100%',
+    maxWidth: 420,
+    borderRadius: 20,
+    padding: 16,
+    marginTop: 14,
+    borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  dummyHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  dummySectionTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+  },
+  dummyHintPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  dummyHintText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  dummySectionSub: {
+    fontSize: 11.5,
+    marginBottom: 12,
+  },
+  dummyList: {
+    gap: 8,
+  },
+  dummyRoleCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 10,
+  },
+  dummyRoleAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dummyRoleInfo: {
+    flex: 1,
+    minWidth: 0,
+  },
+  dummyRoleTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dummyRoleName: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  dummyRoleBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  dummyRoleBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+  dummyRoleDesc: {
+    fontSize: 11,
+    marginTop: 2,
+  },
+  dummyRoleCreds: {
+    fontSize: 10.5,
+    fontWeight: '500',
+    marginTop: 1,
+  },
+  dummyRoleAction: {
+    paddingLeft: 4,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
 });

@@ -12,6 +12,7 @@ import { User } from './user.schema';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { SettingsService } from '../settings/settings.service';
 import { EmailAdapter } from '../../integrations/email/email.adapter';
+import { SmsAdapter } from '../../integrations/sms/sms.adapter';
 
 export interface CreateUserDto {
   username: string;
@@ -36,12 +37,14 @@ export interface UpdateUserDto {
 
 export interface CreateSalespersonDto {
   fullName: string;
-  email: string;
+  email?: string;
   mobile: string;
   branchId?: string;
   customPermissions?: string[];
   sendInviteEmail?: boolean;
+  sendSms?: boolean;
   initialPassword?: string;
+  initialPin?: string;
 }
 
 export interface UpdateSalespersonDto {
@@ -58,6 +61,7 @@ export class UsersService {
     @InjectModel(User.name) private userModel: Model<User>,
     private readonly settingsService: SettingsService,
     private readonly emailAdapter: EmailAdapter,
+    private readonly smsAdapter: SmsAdapter,
   ) {}
 
   /**
@@ -122,16 +126,26 @@ export class UsersService {
       );
     }
 
-    const emailLower = dto.email.toLowerCase().trim();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(emailLower)) {
-      throw new BadRequestException('Invalid email address format.');
+    if (!dto.fullName?.trim() || !dto.mobile?.trim()) {
+      throw new BadRequestException('Full name and mobile number are required.');
     }
 
-    // Check email uniqueness
-    const existingEmail = await this.userModel.findOne({ email: emailLower, deletedAt: null }).exec();
-    if (existingEmail) {
-      throw new BadRequestException(`A user with email '${dto.email}' already exists.`);
+    const cleanMobile = dto.mobile.replace(/[^0-9]/g, '');
+    if (cleanMobile.length < 10) {
+      throw new BadRequestException('Please enter a valid 10-digit mobile number for SMS.');
+    }
+
+    let emailLower: string | undefined = dto.email?.trim() ? dto.email.toLowerCase().trim() : undefined;
+    if (emailLower) {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(emailLower)) {
+        throw new BadRequestException('Invalid email address format.');
+      }
+
+      const existingEmail = await this.userModel.findOne({ email: emailLower, deletedAt: null }).exec();
+      if (existingEmail) {
+        throw new BadRequestException(`A user with email '${dto.email}' already exists.`);
+      }
     }
 
     // Check configurable salesperson limits
@@ -153,21 +167,31 @@ export class UsersService {
       }
     }
 
-    // Generate secure cryptographic activation token
-    const activationToken = crypto.randomBytes(24).toString('hex');
-    const activationExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-
-    const salt = await bcrypt.genSalt(10);
-    const passwordToHash = dto.initialPassword || crypto.randomBytes(16).toString('hex');
-    const passwordHash = await bcrypt.hash(passwordToHash, salt);
-
-    // Generate clean unique username from email prefix
-    const baseUsername = emailLower.split('@')[0].replace(/[^a-z0-9]/g, '');
-    let finalUsername = baseUsername;
+    // Generate clean unique username (Login ID)
+    const nameSlug = dto.fullName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'agent';
+    const baseUsername = emailLower
+      ? emailLower.split('@')[0].replace(/[^a-z0-9]/g, '')
+      : `${nameSlug}${cleanMobile.slice(-4)}`;
+    let finalUsername = baseUsername || `agent${cleanMobile.slice(-4)}`;
     let counter = 1;
     while (await this.userModel.findOne({ username: finalUsername }).exec()) {
       finalUsername = `${baseUsername}${counter++}`;
     }
+
+    if (!emailLower) {
+      emailLower = `${finalUsername}@shriamudha.com`;
+    }
+
+    // Generate readable SMS-friendly temporary password & 4-digit PIN
+    const activationToken = crypto.randomBytes(24).toString('hex');
+    const activationExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+    const plainPassword = dto.initialPassword?.trim() || `Shri@${1000 + crypto.randomInt(9000)}`;
+    const plainPin = dto.initialPin?.trim() || `${1000 + crypto.randomInt(9000)}`;
+
+    const salt = await bcrypt.genSalt(10);
+    const passwordHash = await bcrypt.hash(plainPassword, salt);
+    const pinHash = await bcrypt.hash(plainPin, salt);
 
     const salesperson = new this.userModel({
       username: finalUsername,
@@ -177,8 +201,9 @@ export class UsersService {
       role: 'SALESPERSON',
       branchId: dto.branchId || currentUser.branchId || null,
       passwordHash,
+      pinHash,
       isActive: true,
-      isEmailVerified: false,
+      isEmailVerified: true,
       activationToken,
       activationExpiresAt,
       customPermissions: dto.customPermissions || [],
@@ -188,9 +213,24 @@ export class UsersService {
 
     const saved = await salesperson.save();
 
-    // Automatically dispatch email invitation
+    // Automatically dispatch normal SMS with Login ID and Password
+    let smsStatus = 'SKIPPED';
+    let smsMessage = '';
+    if (dto.sendSms !== false) {
+      const smsRes = await this.smsAdapter.sendSalespersonCredentialsSms({
+        mobile: saved.mobile,
+        fullName: saved.fullName,
+        username: saved.username,
+        password: plainPassword,
+        pin: plainPin,
+      });
+      smsStatus = smsRes.status;
+      smsMessage = smsRes.text;
+    }
+
+    // Optionally also dispatch email invitation if email was provided
     let emailStatus = 'SKIPPED';
-    if (dto.sendInviteEmail !== false) {
+    if (dto.sendInviteEmail && dto.email?.trim()) {
       try {
         const mailRes = await this.emailAdapter.sendSalespersonInvitation({
           fullName: saved.fullName,
@@ -216,9 +256,16 @@ export class UsersService {
         isActive: saved.isActive,
         createdAt: (saved as any).createdAt,
       },
+      credentials: {
+        username: saved.username,
+        password: plainPassword,
+        pin: plainPin,
+      },
+      smsStatus,
+      smsMessage,
       activationToken,
       emailInvitationStatus: emailStatus,
-      message: 'Salesperson account created successfully and invitation dispatched.',
+      message: `Salesperson '${saved.fullName}' created. Login ID (${saved.username}) and Password dispatched via SMS to ${saved.mobile}.`,
     };
   }
 
@@ -322,23 +369,33 @@ export class UsersService {
       throw new NotFoundException(`Salesperson with ID ${id} not found.`);
     }
 
-    const resetToken = crypto.randomBytes(24).toString('hex');
-    user.activationToken = resetToken;
-    user.activationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+    const plainPassword = `Shri@${1000 + crypto.randomInt(9000)}`;
+    const plainPin = `${1000 + crypto.randomInt(9000)}`;
+    const salt = await bcrypt.genSalt(10);
+    user.passwordHash = await bcrypt.hash(plainPassword, salt);
+    user.pinHash = await bcrypt.hash(plainPin, salt);
     user.permissionsVersion += 1;
     await user.save();
 
-    if (user.email) {
-      await this.emailAdapter.sendPasswordResetEmail({
-        fullName: user.fullName,
-        email: user.email,
-        resetToken,
-      });
-    }
+    const smsRes = await this.smsAdapter.sendSalespersonCredentialsSms({
+      mobile: user.mobile,
+      fullName: user.fullName,
+      username: user.username,
+      password: plainPassword,
+      pin: plainPin,
+      isReset: true,
+    });
 
     return {
       success: true,
-      message: `Password reset instructions sent to ${user.email}.`,
+      credentials: {
+        username: user.username,
+        password: plainPassword,
+        pin: plainPin,
+      },
+      smsMessage: smsRes.text,
+      smsStatus: smsRes.status,
+      message: `New credentials dispatched via SMS to ${user.mobile}.`,
     };
   }
 

@@ -44,3 +44,9 @@ coverage/
 *.ntvs*
 *.njsproj
 *.sln
+
+# Release Binaries & Deploy Archives
+*.apk
+*.aab
+*.keystore
+backend/test.zip

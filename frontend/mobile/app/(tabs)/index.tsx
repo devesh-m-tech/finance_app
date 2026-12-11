@@ -1,13 +1,17 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
+  Pressable,
   Platform,
   StatusBar as RNStatusBar,
   Image,
+  Animated,
+  Easing,
+  ViewStyle,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -15,30 +19,141 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth, getGreetingName } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
 import { Card } from '../../components/Card';
 import { Button } from '../../components/Button';
 import { Badge } from '../../components/Badge';
-import { CountUp } from '../../components/CountUp';
 import { ThemeToggle } from '../../components/ThemeToggle';
+import { RealisticFinanceCard } from '../../components/RealisticFinanceCard';
 import { spacing, radii } from '@shared/theme/spacing';
 import { CustomerStore } from '../../features/customers/customerStore';
+
+interface AnimatedCardWrapProps {
+  children: React.ReactNode;
+  delayMs?: number;
+  onPress?: () => void;
+  style?: ViewStyle | ViewStyle[];
+  accessibilityLabel?: string;
+}
+
+const AnimatedInteractiveCard: React.FC<AnimatedCardWrapProps> = ({
+  children,
+  delayMs = 0,
+  onPress,
+  style,
+  accessibilityLabel,
+}) => {
+  const entrance = useRef(new Animated.Value(0)).current;
+  const pressScale = useRef(new Animated.Value(1)).current;
+  const useNative = Platform.OS !== 'web';
+
+  useEffect(() => {
+    const anim = Animated.timing(entrance, {
+      toValue: 1,
+      duration: 420,
+      delay: delayMs,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: useNative,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [entrance, delayMs, useNative]);
+
+  const translateY = entrance.interpolate({
+    inputRange: [0, 1],
+    outputRange: [14, 0],
+  });
+
+  const handlePressIn = () => {
+    if (!onPress) return;
+    Animated.spring(pressScale, {
+      toValue: 0.975,
+      friction: 7,
+      tension: 180,
+      useNativeDriver: useNative,
+    }).start();
+  };
+
+  const handlePressOut = () => {
+    if (!onPress) return;
+    Animated.spring(pressScale, {
+      toValue: 1,
+      friction: 5,
+      tension: 120,
+      useNativeDriver: useNative,
+    }).start();
+  };
+
+  if (onPress) {
+    return (
+      <Animated.View
+        style={[
+          { opacity: entrance, transform: [{ translateY }, { scale: pressScale }] },
+          style,
+        ]}
+      >
+        <Pressable
+          onPress={onPress}
+          onPressIn={handlePressIn}
+          onPressOut={handlePressOut}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+        >
+          {children}
+        </Pressable>
+      </Animated.View>
+    );
+  }
+
+  return (
+    <Animated.View
+      style={[{ opacity: entrance, transform: [{ translateY }] }, style]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
 
 export default function HomeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user, isModuleBlocked, api } = useAuth();
   const { colors, isDark } = useTheme();
+  const { t, language } = useLanguage();
 
   const role = user?.role || 'SALESPERSON';
   const displayName = getGreetingName(user);
+  const isPnlBlocked = isModuleBlocked('pnl');
 
-  // Live figures in paise
-  const [collectedTodayPaise, setCollectedTodayPaise] = useState(4850000);
-  const [targetPaise, setTargetPaise] = useState(6000000);
-  const [portfolioTotalPaise, setPortfolioTotalPaise] = useState(1485000000);
-  const [activeBorrowersCount, setActiveBorrowersCount] = useState(418);
-  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(3);
+  // Live figures in paise (initialized clean to 0 to prevent stale flash)
+  const [collectedTodayPaise, setCollectedTodayPaise] = useState(0);
+  const [targetPaise, setTargetPaise] = useState(0);
+  const [portfolioTotalPaise, setPortfolioTotalPaise] = useState(0);
+  const [activeBorrowersCount, setActiveBorrowersCount] = useState(0);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [branchNetProfitPaise, setBranchNetProfitPaise] = useState(0);
   const [assignedRouteSheet, setAssignedRouteSheet] = useState<any[]>([]);
+
+  // Pulsing dot for alert banners
+  const alertPulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(alertPulse, {
+          toValue: 1,
+          duration: 1000,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+        Animated.timing(alertPulse, {
+          toValue: 0,
+          duration: 1000,
+          useNativeDriver: Platform.OS !== 'web',
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [alertPulse]);
 
   // Fetch live dashboard & route sheet from backend API & reactive storage
   const loadDashboardData = useCallback(async () => {
@@ -51,7 +166,6 @@ export default function HomeScreen() {
       setActiveBorrowersCount(stats.activeBorrowersCount);
       setPendingApprovalsCount(stats.pendingApprovalsCount);
 
-      // Build real-time route sheet directly from customer ledger
       const sheet = customers.map((c) => ({
         customerId: c.id,
         customerName: c.name,
@@ -73,12 +187,29 @@ export default function HomeScreen() {
           if (res?.success && res?.data) {
             if (res.data.totalPortfolioPaise !== undefined) setPortfolioTotalPaise(res.data.totalPortfolioPaise);
           }
+          if (!isPnlBlocked) {
+            try {
+              const pnlRes = await api.get<any>('/pnl');
+              if (pnlRes?.data?.profitability?.netProfitPaise !== undefined) {
+                setBranchNetProfitPaise(pnlRes.data.profitability.netProfitPaise);
+              }
+            } catch {
+              // fallback handled below
+            }
+          }
         }
+      }
+      if (role !== 'SALESPERSON' && !isPnlBlocked) {
+        const localInt = customers.reduce((sum, c) => {
+          const txInt = (c.paymentHistory || []).reduce((s, p) => s + (p.interestPaidPaise || 0) + (p.penaltyPaidPaise || 0), 0);
+          return sum + txInt + (c.loanMeta?.processingChargesPaise || 0);
+        }, 0);
+        setBranchNetProfitPaise((prev) => (prev !== 0 ? prev : localInt));
       }
     } catch (err) {
       console.warn('Dashboard live data fetch error:', err);
     }
-  }, [role, api]);
+  }, [role, api, isPnlBlocked]);
 
   useFocusEffect(
     useCallback(() => {
@@ -91,7 +222,6 @@ export default function HomeScreen() {
     ? 14
     : Math.max(insets.top, statusBarHeight, 38) + (Platform.OS === 'android' ? 14 : 8);
 
-  // Apple Large Title Header with safe area cutout protection
   const renderHeader = (badgeLabel: string, subtitle: string) => (
     <View
       style={[
@@ -117,7 +247,7 @@ export default function HomeScreen() {
             resizeMode="contain"
           />
           <View>
-            <Text style={[styles.brandTitle, { color: colors.primary }]}>SHRI AMUDHA FINANCE</Text>
+            <Text style={[styles.brandTitle, { color: colors.primary }]}>{t('app.name')}</Text>
             <Text style={[styles.dateText, { color: colors.textSecondary }]}>
               {subtitle}
             </Text>
@@ -147,7 +277,7 @@ export default function HomeScreen() {
 
       <View style={styles.greetingRow}>
         <Text style={[styles.greetingTitle, { color: colors.charcoal }]} numberOfLines={1}>
-          {displayName ? `Vanakkam, ${displayName}` : 'Vanakkam!'}
+          {displayName ? `${t('home.greeting')}, ${displayName}` : `${t('home.greeting')}!`}
         </Text>
       </View>
     </View>
@@ -155,280 +285,306 @@ export default function HomeScreen() {
 
   // 1. SALESPERSON HERO VIEW
   if (role === 'SALESPERSON') {
-    const progressPercent = Math.min(
-      Math.round((collectedTodayPaise / targetPaise) * 100),
-      100
-    );
+    const progressPercent = targetPaise > 0
+      ? Math.min(Math.round((collectedTodayPaise / targetPaise) * 100), 100)
+      : 0;
 
     return (
       <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         {renderHeader(
-          'FIELD AGENT',
-          `${new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} • Route Active`
+          t('home.fieldAgentBadge'),
+          `${new Date().toLocaleDateString(language === 'ta' ? 'ta-IN' : 'en-IN', { weekday: 'short', day: 'numeric', month: 'short' })} • ${t('home.routeActive')}`
         )}
 
         <ScrollView
           contentContainerStyle={styles.container}
           showsVerticalScrollIndicator={false}
         >
-          {/* Collection Summary Hero Card - Graphite Metal Look */}
-          <Card variant="hero" style={styles.salesHeroCard}>
-            <View style={styles.cardTopRow}>
-              <View style={styles.cardChipContainer}>
-                <View style={styles.goldChip} />
-                <Text style={styles.maskedCardNumber}>•••• 4921</Text>
-              </View>
-              <View style={[styles.statusPill, { backgroundColor: 'rgba(21, 128, 61, 0.20)' }]}>
-                <View style={[styles.liveDot, { backgroundColor: '#4ADE80' }]} />
-                <Text style={[styles.liveText, { color: '#4ADE80' }]}>ROUTE LIVE</Text>
-              </View>
-            </View>
+          {/* Realistic Animated Metallic Hero Card */}
+          <RealisticFinanceCard
+            cardTierLabel={t('home.fieldCardTier')}
+            liveStatusLabel={t('home.routeLive')}
+            accentColor="#D4AF37"
+            themeVariant="emerald-obsidian"
+            metricLabel={t('home.collectedToday')}
+            amountPaise={collectedTodayPaise}
+            holderName={displayName || user?.username || 'Field Officer'}
+            cardSerial="4921  ••••  ••••  2026"
+            progressPercent={progressPercent}
+            progressLeftText={`${t('home.targetPrefix')}: ₹${(targetPaise / 100).toLocaleString('en-IN')}`}
+            progressRightText={`${progressPercent}% ${t('home.achievedSuffix')}`}
+            footerRightLabel={t('home.statusLabel')}
+            footerRightValue={t('home.statusRouteActive')}
+            onPress={() => router.push('/(tabs)/collect')}
+          />
 
-            <Text style={[styles.kpiLabel, { color: '#A1A1A6', marginTop: spacing[3] }]}>COLLECTED TODAY</Text>
-            <CountUp endPaise={collectedTodayPaise} style={[styles.bigAmount, { color: '#FFFFFF' }]} />
-
-            <View style={[styles.progressTrack, { backgroundColor: 'rgba(255, 255, 255, 0.12)' }]}>
-              <View
-                style={[
-                  styles.progressBar,
-                  { width: `${progressPercent}%`, backgroundColor: colors.primary },
-                ]}
-              />
-            </View>
-            <View style={styles.progressLabels}>
-              <Text style={[styles.progressSub, { color: '#A1A1A6' }]}>
-                Daily Target: ₹{(targetPaise / 100).toLocaleString('en-IN')}
-              </Text>
-              <Text style={[styles.progressPercent, { color: colors.primary }]}>
-                {progressPercent}% Achieved
-              </Text>
-            </View>
-          </Card>
-
-          {/* Open Borderless Stat Blocks (Quiet Luxury Section 7) */}
-          <View style={[styles.openStatsCard, { backgroundColor: colors.surface, borderColor: colors.separator }]}>
-            <View style={styles.openStatBlock}>
-              <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>INFLOW TODAY</Text>
-              <Text style={[styles.openStatAmount, { color: colors.success }]}>
-                + ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}.00
-              </Text>
-            </View>
-            <View style={[styles.openStatDivider, { backgroundColor: colors.separator }]} />
-            <View style={styles.openStatBlock}>
-              <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>REMAINING TARGET</Text>
-              <Text style={[styles.openStatAmount, { color: colors.charcoal }]}>
-                − ₹{Math.max(0, (targetPaise - collectedTodayPaise) / 100).toLocaleString('en-IN')}.00
-              </Text>
-            </View>
-          </View>
-
-          {/* Quick Field Actions (Monochrome Soft Tiles) */}
-          <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
-            QUICK FIELD ACTIONS
-          </Text>
-          <View style={styles.quickActionsGrid}>
-            <TouchableOpacity
+          {/* Stylish Dual Inflow Glass Stats Strip */}
+          <AnimatedInteractiveCard delayMs={90}>
+            <View
               style={[
-                styles.actionTile,
-                {
-                  backgroundColor: colors.primary,
-                  borderColor: 'transparent',
-                },
-              ]}
-              onPress={() => router.push('/new-customer')}
-              activeOpacity={0.88}
-              accessibilityRole="button"
-              accessibilityLabel="Add Customer"
-            >
-              <View style={[styles.actionIconCircle, { backgroundColor: 'rgba(255, 255, 255, 0.2)' }]}>
-                <Ionicons name="person-add" size={22} color="#FFFFFF" />
-              </View>
-              <Text style={[styles.actionTileTitle, { color: '#FFFFFF' }]}>
-                NEW CLIENT
-              </Text>
-              <Text style={[styles.actionTileSubPrimary, { color: 'rgba(255, 255, 255, 0.85)' }]}>
-                KYC & Biometric
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.actionTile,
+                styles.openStatsCard,
                 {
                   backgroundColor: colors.surface,
-                  borderColor: colors.separator,
+                  borderColor: isDark ? 'rgba(212, 175, 55, 0.25)' : 'rgba(0, 0, 0, 0.06)',
                 },
               ]}
+            >
+              <View style={styles.openStatBlock}>
+                <View style={styles.statMiniTitleRow}>
+                  <View style={[styles.miniTrendPill, { backgroundColor: colors.successSoft }]}>
+                    <Ionicons name="arrow-up" size={11} color={colors.success} />
+                  </View>
+                  <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>{t('home.inflowToday')}</Text>
+                </View>
+                <Text style={[styles.openStatAmount, { color: colors.success }]}>
+                  + ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}.00
+                </Text>
+              </View>
+
+              <View style={[styles.openStatDivider, { backgroundColor: colors.separator }]} />
+
+              <View style={styles.openStatBlock}>
+                <View style={styles.statMiniTitleRow}>
+                  <View style={[styles.miniTrendPill, { backgroundColor: colors.warningSoft }]}>
+                    <Ionicons name="flag-outline" size={11} color={colors.warning} />
+                  </View>
+                  <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>{t('home.remainingTarget')}</Text>
+                </View>
+                <Text style={[styles.openStatAmount, { color: colors.charcoal }]}>
+                  − ₹{Math.max(0, (targetPaise - collectedTodayPaise) / 100).toLocaleString('en-IN')}.00
+                </Text>
+              </View>
+            </View>
+          </AnimatedInteractiveCard>
+
+          {/* Quick Field Actions */}
+          <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
+            {t('home.quickActions')}
+          </Text>
+          <View style={styles.quickActionsGrid}>
+            <AnimatedInteractiveCard
+              delayMs={150}
+              style={{ flex: 1 }}
+              onPress={() => router.push('/new-customer')}
+              accessibilityLabel="Add Customer"
+            >
+              <View
+                style={[
+                  styles.actionTile,
+                  styles.actionTileElevated,
+                  {
+                    backgroundColor: colors.primary,
+                    borderColor: 'rgba(255, 255, 255, 0.28)',
+                  },
+                ]}
+              >
+                <View style={styles.actionTileGlow} />
+                <View style={[styles.actionIconCircle, { backgroundColor: 'rgba(255, 255, 255, 0.22)' }]}>
+                  <Ionicons name="person-add" size={22} color="#FFFFFF" />
+                </View>
+                <Text style={[styles.actionTileTitle, { color: '#FFFFFF' }]}>
+                  {t('home.newClient')}
+                </Text>
+                <Text style={[styles.actionTileSubPrimary, { color: 'rgba(255, 255, 255, 0.88)' }]}>
+                  {t('home.kycBiometric')}
+                </Text>
+              </View>
+            </AnimatedInteractiveCard>
+
+            <AnimatedInteractiveCard
+              delayMs={210}
+              style={{ flex: 1 }}
               onPress={() => router.push('/(tabs)/collect')}
-              activeOpacity={0.88}
-              accessibilityRole="button"
               accessibilityLabel="Collect Cash"
             >
-              <View style={[styles.actionIconCircle, { backgroundColor: colors.neutralSoft }]}>
-                <Ionicons name="wallet-outline" size={22} color={colors.textSecondary} />
+              <View
+                style={[
+                  styles.actionTile,
+                  styles.actionTileElevated,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: isDark ? 'rgba(212, 175, 55, 0.25)' : colors.border,
+                  },
+                ]}
+              >
+                <View style={[styles.actionIconCircle, { backgroundColor: colors.primarySoft }]}>
+                  <Ionicons name="wallet" size={22} color={colors.primary} />
+                </View>
+                <Text style={[styles.actionTileTitleSecondary, { color: colors.charcoal }]}>
+                  {t('home.collectCash')}
+                </Text>
+                <Text style={[styles.actionTileSub, { color: colors.textSecondary }]}>
+                  {t('home.instantReceipt')}
+                </Text>
               </View>
-              <Text style={[styles.actionTileTitleSecondary, { color: colors.charcoal }]}>
-                COLLECT CASH
-              </Text>
-              <Text style={[styles.actionTileSub, { color: colors.textSecondary }]}>
-                Instant Receipt
-              </Text>
-            </TouchableOpacity>
+            </AnimatedInteractiveCard>
           </View>
 
-          {/* End-of-Day Handover Quick Action */}
-          <TouchableOpacity
+          {/* Animated Action Cards */}
+          <AnimatedInteractiveCard
+            delayMs={260}
             onPress={() => router.push('/handover')}
-            activeOpacity={0.88}
-            style={[
-              styles.handoverRowCard,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.border,
-              },
-            ]}
-            accessibilityRole="button"
             accessibilityLabel="Daily Cash Handover"
           >
-            <View style={styles.handoverLeft}>
-              <View style={[styles.merchantIconBox, { backgroundColor: colors.warningSoft }]}>
-                <Ionicons name="calculator-outline" size={20} color={colors.warning} />
+            <View
+              style={[
+                styles.handoverRowCard,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : colors.border,
+                },
+              ]}
+            >
+              <View style={styles.handoverLeft}>
+                <View style={[styles.merchantIconBox, { backgroundColor: colors.warningSoft }]}>
+                  <Ionicons name="calculator" size={20} color={colors.warning} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                    {t('home.dailyHandover')}
+                  </Text>
+                  <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                    {t('home.dailyHandoverSub')}
+                  </Text>
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
-                  Daily Cash Handover
-                </Text>
-                <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
-                  Reconcile counted denominations with branch manager
-                </Text>
+              <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceMuted }]}>
+                <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
               </View>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
-          </TouchableOpacity>
+          </AnimatedInteractiveCard>
 
-          {/* Quick Loan Calculator & Products Action */}
-          <TouchableOpacity
+          <AnimatedInteractiveCard
+            delayMs={310}
             onPress={() => router.push('/loans')}
-            activeOpacity={0.88}
-            style={[
-              styles.handoverRowCard,
-              {
-                borderColor: colors.border,
-                backgroundColor: colors.surface,
-              },
-            ]}
-            accessibilityRole="button"
             accessibilityLabel="Loan Calculator and Products"
           >
-            <View style={styles.handoverLeft}>
-              <View style={[styles.merchantIconBox, { backgroundColor: colors.infoSoft }]}>
-                <Ionicons name="cube-outline" size={20} color={colors.info} />
+            <View
+              style={[
+                styles.handoverRowCard,
+                {
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : colors.border,
+                  backgroundColor: colors.surface,
+                },
+              ]}
+            >
+              <View style={styles.handoverLeft}>
+                <View style={[styles.merchantIconBox, { backgroundColor: colors.infoSoft }]}>
+                  <Ionicons name="cube" size={20} color={colors.info} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                    {t('home.loanCalcTitle')}
+                  </Text>
+                  <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                    {t('home.loanCalcSub')}
+                  </Text>
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
-                  Loan Calculator & Products
-                </Text>
-                <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
-                  Daily, Weekly, Gold (75%), Silver (70%), MSME
-                </Text>
+              <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceMuted }]}>
+                <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
               </View>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
-          </TouchableOpacity>
+          </AnimatedInteractiveCard>
 
-          {/* Reports & P&L Statement Quick Action */}
-          <TouchableOpacity
+          <AnimatedInteractiveCard
+            delayMs={360}
             onPress={() => router.push('/(tabs)/two')}
-            activeOpacity={0.88}
-            style={[
-              styles.handoverRowCard,
-              {
-                borderColor: colors.border,
-                backgroundColor: colors.surface,
-              },
-            ]}
-            accessibilityRole="button"
             accessibilityLabel="Reports and Profit & Loss"
           >
-            <View style={styles.handoverLeft}>
-              <View style={[styles.merchantIconBox, { backgroundColor: colors.premiumSoft }]}>
-                <Ionicons name="pie-chart-outline" size={20} color={colors.premium} />
+            <View
+              style={[
+                styles.handoverRowCard,
+                {
+                  borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : colors.border,
+                  backgroundColor: colors.surface,
+                },
+              ]}
+            >
+              <View style={styles.handoverLeft}>
+                <View style={[styles.merchantIconBox, { backgroundColor: colors.premiumSoft }]}>
+                  <Ionicons name="pie-chart" size={20} color={colors.premium} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                    {t('home.portfolioReports')}
+                  </Text>
+                  <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                    {t('home.portfolioReportsSub')}
+                  </Text>
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
-                  Loan Portfolio & Reports
-                </Text>
-                <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
-                  Portfolio recovery breakdown & performance
-                </Text>
+              <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceMuted }]}>
+                <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
               </View>
             </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textTertiary} />
-          </TouchableOpacity>
+          </AnimatedInteractiveCard>
 
-          {/* Today's Assigned Collection Sheet (Apple Inset Grouped List) */}
+          {/* Today's Assigned Collection Sheet */}
           <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
-            TODAY'S ROUTE SHEET
+            {t('home.todayRouteSheet')}
           </Text>
-          <View
-            style={[
-              styles.routeSheetGroup,
-              {
-                backgroundColor: colors.surface,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            {assignedRouteSheet.length > 0 ? (
-              assignedRouteSheet.map((item, idx) => (
-                <React.Fragment key={item.loanId || item.customerId || idx}>
-                  {idx > 0 && <View style={[styles.hairlineDivider, { backgroundColor: colors.separator }]} />}
-                  <TouchableOpacity
-                    style={styles.customerRow}
-                    activeOpacity={0.8}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/(tabs)/collect',
-                        params: { customerId: item.customerId },
-                      })
-                    }
-                  >
-                    <View style={[styles.merchantIconBox, { backgroundColor: colors.primarySoft }]}>
-                      <Ionicons name="person" size={18} color={colors.primary} />
-                    </View>
-                    <View style={{ flex: 1, paddingRight: spacing[2] }}>
-                      <Text style={[styles.custName, { color: colors.charcoal }]} numberOfLines={1}>
-                        {item.customerName}
-                      </Text>
-                      <Text style={[styles.custLoc, { color: colors.textSecondary }]} numberOfLines={1}>
-                        {item.loanType} • Code: {item.customerCode}
-                      </Text>
-                    </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={[styles.dueAmt, { color: colors.charcoal }]}>
-                        ₹{(item.duePaise / 100).toLocaleString('en-IN')}
-                      </Text>
-                      <Badge
-                        label={item.status === 'PAID' ? 'Paid' : 'Due Today'}
-                        variant={item.status === 'PAID' ? 'success' : 'warning'}
-                      />
-                    </View>
-                  </TouchableOpacity>
-                </React.Fragment>
-              ))
-            ) : (
-              <View style={{ padding: 20, alignItems: 'center' }}>
-                <Ionicons name="checkmark-done-circle-outline" size={32} color={colors.primary} />
-                <Text style={{ marginTop: 6, fontSize: 13, color: colors.charcoal, fontWeight: '600' }}>
-                  All Field Collections Settled for Today
-                </Text>
-                <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>
-                  Tap + New Client or Loans to onboard borrowers
-                </Text>
-              </View>
-            )}
-          </View>
+          <AnimatedInteractiveCard delayMs={420}>
+            <View
+              style={[
+                styles.routeSheetGroup,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                },
+              ]}
+            >
+              {assignedRouteSheet.length > 0 ? (
+                assignedRouteSheet.map((item, idx) => (
+                  <React.Fragment key={item.loanId || item.customerId || idx}>
+                    {idx > 0 && <View style={[styles.hairlineDivider, { backgroundColor: colors.separator }]} />}
+                    <TouchableOpacity
+                      style={styles.customerRow}
+                      activeOpacity={0.78}
+                      onPress={() =>
+                        router.push({
+                          pathname: '/(tabs)/collect',
+                          params: { customerId: item.customerId },
+                        })
+                      }
+                    >
+                      <View style={[styles.merchantIconBox, { backgroundColor: colors.primarySoft }]}>
+                        <Ionicons name="person" size={18} color={colors.primary} />
+                      </View>
+                      <View style={{ flex: 1, paddingRight: spacing[2] }}>
+                        <Text style={[styles.custName, { color: colors.charcoal }]} numberOfLines={1}>
+                          {item.customerName}
+                        </Text>
+                        <Text style={[styles.custLoc, { color: colors.textSecondary }]} numberOfLines={1}>
+                          {item.loanType} • {t('home.code')}: {item.customerCode}
+                        </Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={[styles.dueAmt, { color: colors.charcoal }]}>
+                          ₹{(item.duePaise / 100).toLocaleString('en-IN')}
+                        </Text>
+                        <Badge
+                          label={item.status === 'PAID' ? t('home.paid') : t('home.dueToday')}
+                          variant={item.status === 'PAID' ? 'success' : 'warning'}
+                        />
+                      </View>
+                    </TouchableOpacity>
+                  </React.Fragment>
+                ))
+              ) : (
+                <View style={{ padding: 20, alignItems: 'center' }}>
+                  <Ionicons name="checkmark-done-circle-outline" size={32} color={colors.primary} />
+                  <Text style={{ marginTop: 6, fontSize: 13, color: colors.charcoal, fontWeight: '600' }}>
+                    {t('home.allSettled')}
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>
+                    {t('home.allSettledSub')}
+                  </Text>
+                </View>
+              )}
+            </View>
+          </AnimatedInteractiveCard>
         </ScrollView>
       </View>
     );
@@ -436,100 +592,230 @@ export default function HomeScreen() {
 
   // 2. MANAGER HERO VIEW
   if (role === 'MANAGER') {
-    const isPnlBlocked = isModuleBlocked('pnl');
+    const pulseScale = alertPulse.interpolate({
+      inputRange: [0, 1],
+      outputRange: [1, 1.8],
+    });
+    const pulseOpacity = alertPulse.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0.75, 0],
+    });
 
     return (
       <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
         {renderHeader(
-          'BRANCH OPS',
-          user?.branch?.name || 'Main Branch - Coimbatore'
+          t('home.branchOpsBadge'),
+          user?.branch?.name || t('profile.mainBranch')
         )}
 
         <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
-          {/* Pending Approvals Queue Pulse */}
-          <Card variant="hero" style={styles.pulseCard}>
-            <View style={styles.pulseRow}>
-              <View style={[styles.pulseDot, { backgroundColor: colors.warning }]} />
-              <Text style={[styles.pulseTitle, { color: colors.warning }]}>
-                APPROVALS QUEUE ({pendingApprovalsCount} PENDING)
+          {/* Realistic Sapphire Metallic Treasury Card */}
+          <RealisticFinanceCard
+            cardTierLabel={t('home.branchCardTier')}
+            liveStatusLabel={t('home.branchOpsBadge')}
+            accentColor="#38BDF8"
+            themeVariant="sapphire-metal"
+            metricLabel={t('home.todayBranchColl')}
+            amountPaise={collectedTodayPaise}
+            holderName={displayName || user?.username || 'Branch Manager'}
+            cardSerial="5540  ••••  ••••  1092"
+            footerRightLabel={t('home.activeBorrowers')}
+            footerRightValue={`${activeBorrowersCount} ${t('home.verifiedSuffix')}`}
+            onPress={() => router.push('/(tabs)/customers')}
+          />
+
+          {/* Animated Pending Approvals Queue Card */}
+          <AnimatedInteractiveCard delayMs={110}>
+            <Card
+              variant="gold"
+              style={[
+                styles.pulseCard,
+                {
+                  backgroundColor: isDark ? '#1A1710' : '#FFFDF7',
+                  borderColor: 'rgba(212, 175, 55, 0.45)',
+                },
+              ]}
+            >
+              <View style={styles.pulseRow}>
+                <View style={styles.alertPulseWrap}>
+                  <Animated.View
+                    style={[
+                      styles.alertPulseRing,
+                      {
+                        backgroundColor: colors.warning,
+                        transform: [{ scale: pulseScale }],
+                        opacity: pulseOpacity,
+                      },
+                    ]}
+                  />
+                  <View style={[styles.pulseDot, { backgroundColor: colors.warning }]} />
+                </View>
+                <Text style={[styles.pulseTitle, { color: colors.warning }]}>
+                  {t('home.approvalsQueue')} ({pendingApprovalsCount} {t('home.pendingSuffix')})
+                </Text>
+              </View>
+              <Text style={[styles.pulseSub, { color: colors.text }]}>
+                {pendingApprovalsCount} {t('home.approvalsDesc')}
               </Text>
-            </View>
-            <Text style={[styles.pulseSub, { color: colors.text }]}>
-              {pendingApprovalsCount} borrower applications awaiting verification & KYC clearance.
-            </Text>
-            <View style={{ flexDirection: 'row', gap: spacing[2], marginTop: spacing[3] }}>
-              <Button
-                title="Review Queue →"
-                size="sm"
-                variant="primary"
-                onPress={() => router.push('/(tabs)/customers')}
-                style={{ flex: 1 }}
-              />
-              <Button
-                title="New Loan +"
-                size="sm"
-                variant="secondary"
-                onPress={() => router.push('/loans')}
-                style={{ flex: 1 }}
-              />
-            </View>
-          </Card>
+              <View style={{ flexDirection: 'row', gap: spacing[2], marginTop: spacing[3] }}>
+                <Button
+                  title={t('home.reviewQueue')}
+                  size="sm"
+                  variant="primary"
+                  onPress={() => router.push('/(tabs)/customers')}
+                  style={{ flex: 1 }}
+                />
+                <Button
+                  title={t('home.newLoanBtn')}
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => router.push('/loans')}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </Card>
+          </AnimatedInteractiveCard>
 
           {/* Branch Portfolio KPI */}
           <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
-            BRANCH PERFORMANCE
+            {t('home.branchPerf')}
           </Text>
           <View style={styles.kpiGrid}>
-            <Card style={styles.kpiCard}>
-              <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>TODAY'S COLLECTION</Text>
-              <Text style={[styles.kpiValue, { color: colors.charcoal }]}>
-                ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}
-              </Text>
-              <Badge label="Active Field Cash" variant="neutral" />
-            </Card>
+            <AnimatedInteractiveCard
+              delayMs={180}
+              style={{ flex: 1 }}
+              onPress={() => router.push('/(tabs)/receipts')}
+            >
+              <Card style={[styles.kpiCard, styles.realisticMiniCard]}>
+                <View style={[styles.miniIconHeader, { backgroundColor: colors.primarySoft }]}>
+                  <Ionicons name="cash-outline" size={18} color={colors.primary} />
+                </View>
+                <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>{t('home.collection')}</Text>
+                <Text style={[styles.kpiValue, { color: colors.charcoal }]}>
+                  ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}
+                </Text>
+                <Badge label={t('home.activeFieldCash')} variant="neutral" />
+              </Card>
+            </AnimatedInteractiveCard>
 
-            <Card style={styles.kpiCard}>
-              <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>ACTIVE BORROWERS</Text>
-              <Text style={[styles.kpiValue, { color: colors.charcoal }]}>{activeBorrowersCount}</Text>
-              <Badge label="100% Verified" variant="success" />
-            </Card>
+            <AnimatedInteractiveCard
+              delayMs={240}
+              style={{ flex: 1 }}
+              onPress={() => router.push('/(tabs)/customers')}
+            >
+              <Card style={[styles.kpiCard, styles.realisticMiniCard]}>
+                <View style={[styles.miniIconHeader, { backgroundColor: colors.successSoft }]}>
+                  <Ionicons name="people-outline" size={18} color={colors.success} />
+                </View>
+                <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>{t('home.borrowers')}</Text>
+                <Text style={[styles.kpiValue, { color: colors.charcoal }]}>{activeBorrowersCount}</Text>
+                <Badge label={t('home.fullVerified')} variant="success" />
+              </Card>
+            </AnimatedInteractiveCard>
           </View>
 
           {/* Conditional P&L preview or Restricted badge */}
-          {isPnlBlocked ? (
-            <Card
+          <AnimatedInteractiveCard delayMs={300}>
+            {isPnlBlocked ? (
+              <Card
+                style={[
+                  styles.restrictedCard,
+                  { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                  <View style={[styles.miniIconHeader, { backgroundColor: 'rgba(239,68,68,0.12)', marginBottom: 0 }]}>
+                    <Ionicons name="lock-closed" size={16} color={colors.error} />
+                  </View>
+                  <Text style={[styles.restrictedTitle, { color: colors.charcoal }]}>
+                    {t('home.pnlBlockedTitle')}
+                  </Text>
+                </View>
+                <Text style={[styles.restrictedSub, { color: colors.textSecondary }]}>
+                  {t('home.pnlBlockedDesc')}
+                </Text>
+              </Card>
+            ) : (
+              <Card variant="gold">
+                <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>
+                  {t('home.branchNetProfit')}
+                </Text>
+                <Text style={[styles.kpiValue, { color: colors.charcoal, fontSize: 28 }]}>
+                  ₹{Math.round(branchNetProfitPaise / 100).toLocaleString('en-IN')}
+                </Text>
+                <Badge label={t('home.pnlPermitted')} variant="success" />
+                <Button
+                  title={t('home.viewFullPnl')}
+                  size="sm"
+                  variant="outline"
+                  onPress={() => router.push('/(tabs)/two')}
+                  style={{ marginTop: spacing[3] }}
+                />
+              </Card>
+            )}
+          </AnimatedInteractiveCard>
+
+          {/* Quick Branch Shortcuts */}
+          <AnimatedInteractiveCard
+            delayMs={350}
+            onPress={() => router.push('/handover')}
+            accessibilityLabel="Cash Handover Acceptance"
+          >
+            <View
               style={[
-                styles.restrictedCard,
-                { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+                styles.handoverRowCard,
+                { backgroundColor: colors.surface, borderColor: colors.border },
               ]}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                <Ionicons name="lock-closed" size={16} color={colors.charcoal} />
-                <Text style={[styles.restrictedTitle, { color: colors.charcoal }]}>
-                  Financial P&L Blocked
-                </Text>
+              <View style={styles.handoverLeft}>
+                <View style={[styles.merchantIconBox, { backgroundColor: colors.warningSoft }]}>
+                  <Ionicons name="shield-checkmark-outline" size={20} color={colors.warning} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                    {t('home.verifyHandovers')}
+                  </Text>
+                  <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                    {t('home.verifyHandoversSub')}
+                  </Text>
+                </View>
               </View>
-              <Text style={[styles.restrictedSub, { color: colors.textSecondary }]}>
-                Branch net profit margins have been restricted for your manager account by the Super Admin.
-              </Text>
-            </Card>
-          ) : (
-            <Card>
-              <Text style={[styles.kpiLabel, { color: colors.textSecondary }]}>
-                BRANCH NET PROFIT (THIS MONTH)
-              </Text>
-              <Text style={[styles.kpiValue, { color: colors.charcoal }]}>₹2,42,800</Text>
-              <Badge label="P&L Permitted" variant="success" />
-              <Button
-                title="View Full P&L & Reports →"
-                size="sm"
-                variant="outline"
-                onPress={() => router.push('/(tabs)/two')}
-                style={{ marginTop: spacing[3] }}
-              />
-            </Card>
-          )}
+              <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceMuted }]}>
+                <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+              </View>
+            </View>
+          </AnimatedInteractiveCard>
+
+          <AnimatedInteractiveCard
+            delayMs={400}
+            onPress={() => router.push('/expenses')}
+            accessibilityLabel="Branch Expenses"
+          >
+            <View
+              style={[
+                styles.handoverRowCard,
+                { backgroundColor: colors.surface, borderColor: colors.border, marginTop: spacing[3] },
+              ]}
+            >
+              <View style={styles.handoverLeft}>
+                <View style={[styles.merchantIconBox, { backgroundColor: colors.primarySoft }]}>
+                  <Ionicons name="receipt-outline" size={20} color={colors.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.handoverTitle, { color: colors.charcoal }]}>
+                    Branch Expenses
+                  </Text>
+                  <Text style={[styles.handoverSub, { color: colors.textSecondary }]}>
+                    Record fuel, salary, rent & OpEx vouchers
+                  </Text>
+                </View>
+              </View>
+              <View style={[styles.chevronCircle, { backgroundColor: colors.surfaceMuted }]}>
+                <Ionicons name="chevron-forward" size={16} color={colors.textSecondary} />
+              </View>
+            </View>
+          </AnimatedInteractiveCard>
         </ScrollView>
       </View>
     );
@@ -540,111 +826,171 @@ export default function HomeScreen() {
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
       {renderHeader(
-        'SUPER ADMIN',
-        'Owner & Super Admin Overview'
+        t('home.superAdminBadge'),
+        t('home.ownerSubtitle')
       )}
 
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
-        {/* Executive Asset Portfolio Card - Graphite Metal Card */}
-        <Card variant="hero" style={styles.salesHeroCard}>
-          <View style={styles.cardTopRow}>
-            <View style={styles.cardChipContainer}>
-              <View style={styles.goldChip} />
-              <Text style={styles.maskedCardNumber}>•••• 4921</Text>
+        {/* Executive Obsidian & Gold Vault Card */}
+        <RealisticFinanceCard
+          cardTierLabel={t('home.execCardTier')}
+          liveStatusLabel={t('home.liveLedger')}
+          accentColor="#D4AF37"
+          themeVariant="obsidian-gold"
+          metricLabel={t('home.totalActivePortfolio')}
+          amountPaise={portfolioTotalPaise}
+          holderName={displayName || 'Devesh • Owner'}
+          cardSerial="9901  ••••  ••••  0001"
+          footerRightLabel={t('home.activeAccountsLabel')}
+          footerRightValue={`${activeBorrowersCount} • ${t('home.branchesSuffix')}`}
+          onPress={() => router.push('/(tabs)/two')}
+        />
+
+        {/* Quick Executive KPI Strip */}
+        <AnimatedInteractiveCard delayMs={100}>
+          <View
+            style={[
+              styles.openStatsCard,
+              {
+                backgroundColor: colors.surface,
+                borderColor: isDark ? 'rgba(212, 175, 55, 0.25)' : 'rgba(0, 0, 0, 0.06)',
+              },
+            ]}
+          >
+            <View style={styles.openStatBlock}>
+              <View style={styles.statMiniTitleRow}>
+                <View style={[styles.miniTrendPill, { backgroundColor: colors.successSoft }]}>
+                  <Ionicons name="trending-up" size={11} color={colors.success} />
+                </View>
+                <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>{t('home.todayInflow')}</Text>
+              </View>
+              <Text style={[styles.openStatAmount, { color: colors.success }]}>
+                + ₹{(collectedTodayPaise / 100).toLocaleString('en-IN')}
+              </Text>
             </View>
-            <View style={[styles.statusPill, { backgroundColor: 'rgba(21, 128, 61, 0.20)' }]}>
-              <View style={[styles.liveDot, { backgroundColor: '#4ADE80' }]} />
-              <Text style={[styles.liveText, { color: '#4ADE80' }]}>LIVE LEDGER</Text>
+
+            <View style={[styles.openStatDivider, { backgroundColor: colors.separator }]} />
+
+            <View style={styles.openStatBlock}>
+              <View style={styles.statMiniTitleRow}>
+                <View style={[styles.miniTrendPill, { backgroundColor: colors.warningSoft }]}>
+                  <Ionicons name="time-outline" size={11} color={colors.warning} />
+                </View>
+                <Text style={[styles.openStatLabel, { color: colors.textSecondary }]}>{t('home.pendingApprovals')}</Text>
+              </View>
+              <Text style={[styles.openStatAmount, { color: colors.charcoal }]}>
+                {pendingApprovalsCount} {t('home.filesSuffix')}
+              </Text>
             </View>
           </View>
-          <Text style={[styles.kpiLabel, { color: '#A1A1A6', marginTop: spacing[3] }]}>TOTAL ACTIVE PORTFOLIO</Text>
-          <CountUp endPaise={portfolioTotalPaise} style={[styles.bigAmount, { color: '#FFFFFF' }]} />
-          <View style={[styles.portfolioMetaRow, { borderTopColor: 'rgba(255, 255, 255, 0.12)' }]}>
-            <Text style={[styles.kpiSub, { color: '#A1A1A6' }]}>
-              Across 7 Product Lines in 4 Branches
-            </Text>
-            <Text style={[styles.accountsCount, { color: '#FFFFFF' }]}>
-              {activeBorrowersCount} Active Accounts
-            </Text>
-          </View>
-        </Card>
+        </AnimatedInteractiveCard>
 
         <Text style={[styles.sectionHeader, { color: colors.textSecondary }]}>
-          SYSTEM ADMINISTRATION
+          {t('home.sysAdmin')}
         </Text>
 
         {/* Manager Restrictions & Security */}
-        <Card style={styles.adminActionCard}>
-          <View style={styles.adminCardHeaderRow}>
-            <View style={[styles.merchantIconBox, { backgroundColor: colors.neutralSoft }]}>
-              <Ionicons name="shield-checkmark-outline" size={20} color={colors.textSecondary} />
+        <AnimatedInteractiveCard delayMs={170}>
+          <Card variant="gold" style={styles.adminActionCard}>
+            <View style={styles.adminCardHeaderRow}>
+              <View style={[styles.merchantIconBox, { backgroundColor: colors.primarySoft }]}>
+                <Ionicons name="shield-checkmark" size={20} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
+                  {t('home.mgrRestrictions')}
+                </Text>
+                <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
+                  {t('home.mgrRestrictionsDesc')}
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
-                Manager Restrictions & Security
-              </Text>
-              <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
-                Configure fine-grained module locks, approval ceilings, or loan-type blocks for branch managers.
-              </Text>
-            </View>
-          </View>
-          <Button
-            title="Manage Branch Restrictions →"
-            variant="secondary"
-            onPress={() => router.push('/profile')}
-            style={{ marginTop: spacing[3] }}
-          />
-        </Card>
+            <Button
+              title={t('home.manageRestrictionsBtn')}
+              variant="secondary"
+              onPress={() => router.push('/profile')}
+              style={{ marginTop: spacing[3] }}
+            />
+          </Card>
+        </AnimatedInteractiveCard>
 
         {/* Gold & Silver Collateral Vault */}
-        <Card style={styles.adminActionCard}>
-          <View style={styles.adminCardHeaderRow}>
-            <View style={[styles.merchantIconBox, { backgroundColor: colors.neutralSoft }]}>
-              <Ionicons name="cube-outline" size={20} color={colors.textSecondary} />
+        <AnimatedInteractiveCard delayMs={240} onPress={() => router.push('/loans')}>
+          <Card style={styles.adminActionCard}>
+            <View style={styles.adminCardHeaderRow}>
+              <View style={[styles.merchantIconBox, { backgroundColor: 'rgba(212, 175, 55, 0.16)' }]}>
+                <Ionicons name="cube" size={20} color="#D4AF37" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
+                  {t('home.metalVaultTitle')}
+                </Text>
+                <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
+                  {t('home.metalVaultDesc')}
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
-                Gold & Silver Collateral Vault
-              </Text>
-              <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
-                Current gold reserve: 1,840.50 grams • Market Valuation: ₹1,24,50,000
-              </Text>
+            <View style={styles.vaultPillRow}>
+              <View
+                style={[
+                  styles.vaultPill,
+                  {
+                    backgroundColor: isDark ? 'rgba(212, 175, 55, 0.10)' : '#FFFBEB',
+                    borderColor: 'rgba(212, 175, 55, 0.35)',
+                  },
+                ]}
+              >
+                <Text style={[styles.vaultPillLabel, { color: colors.textSecondary }]}>{t('home.goldLtv')}</Text>
+                <Text style={[styles.vaultPillValue, { color: '#B45309' }]}>75% Max</Text>
+              </View>
+              <View
+                style={[
+                  styles.vaultPill,
+                  {
+                    backgroundColor: isDark ? 'rgba(148, 163, 184, 0.12)' : '#F8FAFC',
+                    borderColor: 'rgba(148, 163, 184, 0.35)',
+                  },
+                ]}
+              >
+                <Text style={[styles.vaultPillLabel, { color: colors.textSecondary }]}>{t('home.silverLtv')}</Text>
+                <Text style={[styles.vaultPillValue, { color: colors.charcoal }]}>70% Max</Text>
+              </View>
             </View>
-          </View>
-          <View style={styles.vaultPillRow}>
-            <View style={[styles.vaultPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : colors.surfaceMuted }]}>
-              <Text style={[styles.vaultPillLabel, { color: colors.textSecondary }]}>Gold LTV Ceiling</Text>
-              <Text style={[styles.vaultPillValue, { color: colors.charcoal }]}>75% Max</Text>
-            </View>
-            <View style={[styles.vaultPill, { backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : colors.surfaceMuted }]}>
-              <Text style={[styles.vaultPillLabel, { color: colors.textSecondary }]}>Silver LTV Ceiling</Text>
-              <Text style={[styles.vaultPillValue, { color: colors.charcoal }]}>70% Max</Text>
-            </View>
-          </View>
-        </Card>
+          </Card>
+        </AnimatedInteractiveCard>
 
         {/* Reports & Profit/Loss Audit */}
-        <Card style={styles.adminActionCard}>
-          <View style={styles.adminCardHeaderRow}>
-            <View style={[styles.merchantIconBox, { backgroundColor: colors.neutralSoft }]}>
-              <Ionicons name="pie-chart-outline" size={20} color={colors.textSecondary} />
+        <AnimatedInteractiveCard delayMs={310}>
+          <Card style={styles.adminActionCard}>
+            <View style={styles.adminCardHeaderRow}>
+              <View style={[styles.merchantIconBox, { backgroundColor: colors.premiumSoft }]}>
+                <Ionicons name="pie-chart" size={20} color={colors.premium} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
+                  {t('home.reportsPnlTitle')}
+                </Text>
+                <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
+                  {t('home.reportsPnlDesc')}
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.adminCardTitle, { color: colors.charcoal }]}>
-                Reports & Profit/Loss Audit
-              </Text>
-              <Text style={[styles.adminCardDesc, { color: colors.textSecondary }]}>
-                Multi-loan type recovery metrics, PAR classification, and 12-month historical net profit trends.
-              </Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: spacing[3] }}>
+              <Button
+                title={t('home.openReportsBtn')}
+                variant="primary"
+                onPress={() => router.push('/(tabs)/two')}
+                style={{ flex: 1 }}
+              />
+              <Button
+                title="Expenses"
+                variant="outline"
+                onPress={() => router.push('/expenses')}
+                style={{ flex: 1 }}
+              />
             </View>
-          </View>
-          <Button
-            title="Open Reports & P&L Statement →"
-            variant="primary"
-            onPress={() => router.push('/(tabs)/two')}
-            style={{ marginTop: spacing[3] }}
-          />
-        </Card>
+          </Card>
+        </AnimatedInteractiveCard>
       </ScrollView>
     </View>
   );
@@ -674,10 +1020,6 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 9,
-  },
-  avatarInitial: {
-    fontSize: 16,
-    fontWeight: '700',
   },
   brandTitle: {
     fontSize: 11,
@@ -716,177 +1058,116 @@ const styles = StyleSheet.create({
     padding: spacing[5],
     paddingBottom: 125,
   },
-  salesHeroCard: {
-    paddingVertical: spacing[5],
-    paddingHorizontal: spacing[5],
-  },
-  cardTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  cardChipContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  goldChip: {
-    width: 24,
-    height: 17,
-    borderRadius: 4,
-    borderWidth: 1,
-    borderColor: '#D4AF37',
-    backgroundColor: 'rgba(212, 175, 55, 0.25)',
-  },
-  maskedCardNumber: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#A1A1A6',
-    letterSpacing: 1.5,
-    fontVariant: ['tabular-nums'],
-  },
   openStatsCard: {
     flexDirection: 'row',
-    borderRadius: radii.xl,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radii['2xl'],
+    borderWidth: 1,
     paddingVertical: spacing[4],
     paddingHorizontal: spacing[3],
-    marginVertical: spacing[3],
+    marginVertical: spacing[2],
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 3,
   },
   openStatBlock: {
     flex: 1,
     alignItems: 'center',
+  },
+  statMiniTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  miniTrendPill: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   openStatDivider: {
     width: StyleSheet.hairlineWidth,
     height: '100%',
   },
   openStatLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.6,
+    fontSize: 10.5,
+    fontWeight: '700',
+    letterSpacing: 0.5,
     textTransform: 'uppercase',
   },
   openStatAmount: {
     fontSize: 17,
-    fontWeight: '700',
+    fontWeight: '800',
     letterSpacing: -0.3,
-    marginTop: 4,
+    marginTop: 5,
     fontVariant: ['tabular-nums'],
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: radii.pill,
-    gap: 5,
-  },
-  liveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  liveText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.4,
   },
   kpiLabel: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 11.5,
+    fontWeight: '700',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
-  },
-  kpiSub: {
-    fontSize: 13,
-    fontWeight: '400',
-    marginTop: 2,
-  },
-  bigAmount: {
-    fontSize: 36,
-    fontWeight: '700',
-    letterSpacing: -1.0,
-    marginVertical: 4,
-    fontVariant: ['tabular-nums'],
-  },
-  portfolioMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: spacing[3],
-    paddingTop: spacing[3],
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(60, 60, 67, 0.12)',
-  },
-  accountsCount: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  progressTrack: {
-    height: 7,
-    borderRadius: radii.pill,
-    marginVertical: spacing[3],
-    overflow: 'hidden',
-  },
-  progressBar: {
-    height: '100%',
-    borderRadius: radii.pill,
-  },
-  progressLabels: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  progressSub: {
-    fontSize: 13,
-    fontWeight: '400',
-  },
-  progressPercent: {
-    fontSize: 13,
-    fontWeight: '600',
   },
   sectionHeader: {
     fontSize: 12,
     fontWeight: '600',
     letterSpacing: 0.6,
     textTransform: 'uppercase',
-    marginTop: spacing[5],
+    marginTop: spacing[4],
     marginBottom: spacing[2],
     paddingHorizontal: 2,
   },
   quickActionsGrid: {
     flexDirection: 'row',
     gap: spacing[3],
+    marginBottom: spacing[1],
   },
   actionTile: {
-    flex: 1,
-    borderRadius: radii['2xl'], // 24px Apple Squircle
+    borderRadius: radii['2xl'],
     borderWidth: 1,
     paddingVertical: spacing[4],
     paddingHorizontal: spacing[3],
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 110,
+    minHeight: 116,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  actionTileElevated: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 4,
+  },
+  actionTileGlow: {
+    position: 'absolute',
+    top: -30,
+    right: -30,
+    width: 90,
+    height: 90,
+    borderRadius: 45,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
   },
   actionIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 6,
+    marginBottom: 8,
   },
   actionTileTitle: {
     fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: -0.1,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   actionTileTitleSecondary: {
     fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: -0.1,
+    fontWeight: '800',
+    letterSpacing: 0.2,
   },
   actionTileSubPrimary: {
     fontSize: 11,
@@ -905,6 +1186,11 @@ const styles = StyleSheet.create({
     borderRadius: radii['2xl'],
     padding: spacing[4],
     marginTop: spacing[2],
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
   },
   handoverLeft: {
     flexDirection: 'row',
@@ -914,15 +1200,22 @@ const styles = StyleSheet.create({
     gap: spacing[3],
   },
   merchantIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12, // Apple Wallet 12px rounded square
+    width: 44,
+    height: 44,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chevronCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   handoverTitle: {
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '700',
     letterSpacing: -0.2,
   },
   handoverSub: {
@@ -933,15 +1226,16 @@ const styles = StyleSheet.create({
     borderRadius: radii['2xl'],
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
-    marginTop: spacing[2],
+    marginTop: spacing[1],
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
   },
   hairlineDivider: {
     height: StyleSheet.hairlineWidth,
     width: '100%',
-  },
-  listCard: {
-    marginVertical: 4,
-    borderRadius: radii['2xl'],
   },
   customerRow: {
     flexDirection: 'row',
@@ -973,6 +1267,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing[2],
   },
+  alertPulseWrap: {
+    width: 14,
+    height: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  alertPulseRing: {
+    position: 'absolute',
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
   pulseDot: {
     width: 8,
     height: 8,
@@ -980,8 +1286,8 @@ const styles = StyleSheet.create({
   },
   pulseTitle: {
     fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 0.4,
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
   pulseSub: {
     fontSize: 14,
@@ -995,9 +1301,24 @@ const styles = StyleSheet.create({
   kpiCard: {
     flex: 1,
   },
+  realisticMiniCard: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 3,
+  },
+  miniIconHeader: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
   kpiValue: {
     fontSize: 22,
-    fontWeight: '700',
+    fontWeight: '800',
     fontVariant: ['tabular-nums'],
     marginVertical: 4,
     letterSpacing: -0.4,
@@ -1008,7 +1329,7 @@ const styles = StyleSheet.create({
   },
   restrictedTitle: {
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   restrictedSub: {
     fontSize: 12,
@@ -1025,7 +1346,7 @@ const styles = StyleSheet.create({
   },
   adminCardTitle: {
     fontSize: 16,
-    fontWeight: '600',
+    fontWeight: '700',
     letterSpacing: -0.2,
   },
   adminCardDesc: {
@@ -1040,19 +1361,18 @@ const styles = StyleSheet.create({
   },
   vaultPill: {
     flex: 1,
-    paddingVertical: 8,
+    paddingVertical: 10,
     paddingHorizontal: 12,
     borderRadius: radii.md,
     borderWidth: 1,
-    borderColor: 'rgba(60,60,67,0.1)',
   },
   vaultPillLabel: {
     fontSize: 11,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   vaultPillValue: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '800',
     marginTop: 2,
   },
 });

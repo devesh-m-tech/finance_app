@@ -9,33 +9,205 @@ import {
   Modal,
   TextInput,
   Linking,
+  ActivityIndicator,
 } from 'react-native';
 import { useRouter, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
 import { useAuth } from '../../features/auth/AuthContext';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
 import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
 import { spacing, radii } from '@shared/theme/spacing';
-import { CustomerStore, Customer } from '../../features/customers/customerStore';
+import { CustomerStore, Customer, DocumentHistoryEntry } from '../../features/customers/customerStore';
+import { downloadPassbookPdf } from '../../features/passbook/passbookPdf';
+import { EnachSetupModal, EnachScheduleConfig } from '../../components/EnachSetupModal';
 
 export default function CustomersScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ viewHistoryId?: string }>();
   const { user, api } = useAuth();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUBMITTED' | 'VERIFIED'>('ALL');
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
 
-  // Document Management Modal State
+  // Document Management & Global History Modal State
   const [docModalCustomer, setDocModalCustomer] = useState<Customer | null>(null);
+  const [docHistoryModalVisible, setDocHistoryModalVisible] = useState(false);
+  const [docHistoryList, setDocHistoryList] = useState<DocumentHistoryEntry[]>([]);
+  const [pendingVaultUpload, setPendingVaultUpload] = useState<{ title: string; docType: string; isReplace: boolean } | null>(null);
 
   // Passbook / Payment History Modal State
   const [historyModalCustomer, setHistoryModalCustomer] = useState<Customer | null>(null);
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
+  const [enachBusyId, setEnachBusyId] = useState<string | null>(null);
+  const [enachByCust, setEnachByCust] = useState<
+    Record<
+      string,
+      {
+        subId: string;
+        status: string;
+        authUrl?: string;
+        amountRupees?: number;
+        firstChargeDate?: string;
+        intervalType?: string;
+      }
+    >
+  >({});
+  const [enachModalCustomer, setEnachModalCustomer] = useState<Customer | null>(null);
+
+  const handleCustomerEnach = async (cust: Customer) => {
+    const existing =
+      enachByCust[cust.id] ||
+      (cust.loanMeta?.nachMandateRef?.startsWith('SUB_')
+        ? {
+            subId: cust.loanMeta.nachMandateRef,
+            status: cust.loanMeta.nachStatus || 'INITIALIZED',
+            amountRupees: cust.loanMeta.nachAmountRupees,
+            firstChargeDate: cust.loanMeta.nachFirstChargeDate,
+            intervalType: cust.loanMeta.nachIntervalType,
+          }
+        : undefined);
+
+    if (!existing) {
+      setEnachModalCustomer(cust);
+      return;
+    }
+
+    setEnachBusyId(cust.id);
+    try {
+      const res = await api.get<any>(`/payments/cashfree/enach-status/${existing.subId}`);
+      const payload = res?.data || res;
+      const nextStatus = payload?.status || existing.status;
+      const authUrl = payload?.authUrl || existing.authUrl;
+      setEnachByCust((prev) => ({
+        ...prev,
+        [cust.id]: { ...existing, subId: existing.subId, status: nextStatus, authUrl },
+      }));
+      const updatedMeta = {
+        ...(cust.loanMeta || {}),
+        nachMandateRef: existing.subId,
+        nachStatus: nextStatus,
+      };
+      const updatedCustomer: Customer = { ...cust, loanMeta: updatedMeta };
+      await CustomerStore.updateCustomer(updatedCustomer);
+      setCustomerList((prev) => prev.map((c) => (c.id === cust.id ? updatedCustomer : c)));
+
+      const scheduleLine = existing.amountRupees
+        ? `\nAuto-Debit: ₹${existing.amountRupees} (${existing.intervalType || 'MONTH'}) from ${existing.firstChargeDate || '-'}`
+        : '';
+      const buttons: any[] = [{ text: 'OK' }];
+      if (authUrl) {
+        buttons.push({
+          text: 'Open Auth Page',
+          onPress: () => Linking.openURL(authUrl),
+        });
+      }
+      Alert.alert(
+        'Cashfree eNACH Status',
+        `Borrower: ${cust.name}\nSubscription: ${existing.subId}\nStatus: ${nextStatus}\nAuth: ${payload?.authorizationStatus || 'PENDING'}${scheduleLine}`,
+        buttons
+      );
+    } catch (err: any) {
+      Alert.alert('Cashfree eNACH Error', err?.message || 'Make sure backend is connected.');
+    } finally {
+      setEnachBusyId(null);
+    }
+  };
+
+  const handleConfirmCustomerEnach = async (cfg: EnachScheduleConfig) => {
+    if (!enachModalCustomer) return;
+    const cust = enachModalCustomer;
+    setEnachBusyId(cust.id);
+    try {
+      const res = await api.post<any>('/payments/cashfree/enach', {
+        customerName: cust.name,
+        customerPhone: cust.mobile,
+        amountRupees: cfg.amountRupees,
+        maxAmountRupees: cfg.amountRupees * 2,
+        cycles: cfg.cycles,
+        intervalType: cfg.intervalType,
+        firstChargeDate: cfg.firstChargeDate,
+        bankAccountNumber: cust.bankAccount?.accountNumber || undefined,
+        bankIfsc: cust.bankAccount?.ifsc || undefined,
+      });
+      const payload = res?.data || res;
+      if (payload?.subscriptionId) {
+        const nextStatus = payload.status || 'INITIALIZED';
+        const authUrl = payload.authUrl;
+        setEnachByCust((prev) => ({
+          ...prev,
+          [cust.id]: {
+            subId: payload.subscriptionId,
+            status: nextStatus,
+            authUrl,
+            amountRupees: cfg.amountRupees,
+            firstChargeDate: cfg.firstChargeDate,
+            intervalType: cfg.intervalType,
+          },
+        }));
+
+        const updatedCustomer: Customer = {
+          ...cust,
+          loanMeta: {
+            ...(cust.loanMeta || {}),
+            nachMandateRef: payload.subscriptionId,
+            nachStatus: nextStatus,
+            nachAmountRupees: cfg.amountRupees,
+            nachFirstChargeDate: cfg.firstChargeDate,
+            nachIntervalType: cfg.intervalType,
+            nachCfId: payload.cfSubscriptionId ? String(payload.cfSubscriptionId) : undefined,
+          },
+        };
+        await CustomerStore.updateCustomer(updatedCustomer);
+        setCustomerList((prev) => prev.map((c) => (c.id === cust.id ? updatedCustomer : c)));
+
+        setEnachModalCustomer(null);
+        const buttons: any[] = [{ text: 'OK' }];
+        if (authUrl) {
+          buttons.push({
+            text: 'Open Mandate Auth Page',
+            onPress: () => Linking.openURL(authUrl),
+          });
+        }
+        Alert.alert(
+          'Cashfree eNACH Scheduled ✓',
+          `Borrower: ${cust.name}\nAuto-Debit: ₹${cfg.amountRupees} (${cfg.intervalType})\nFirst Debit: ${cfg.firstChargeDate} (${cfg.cycles} cycles)\nSubscription: ${payload.subscriptionId}\nCF ID: ${payload.cfSubscriptionId || '-'}`,
+          buttons
+        );
+      } else {
+        Alert.alert('eNACH Notice', payload?.message || 'Unable to activate eNACH.');
+      }
+    } catch (err: any) {
+      Alert.alert('Cashfree eNACH Error', err?.message || 'Could not reach Cashfree Subscriptions API.');
+    } finally {
+      setEnachBusyId(null);
+    }
+  };
+
+  const loadDocHistory = useCallback(async () => {
+    const history = await CustomerStore.getDocumentHistory();
+    setDocHistoryList(history);
+  }, []);
+
+  const handleDownloadPassbookPdf = async (cust: Customer) => {
+    if (downloadingPdfId) return;
+    setDownloadingPdfId(cust.id);
+    try {
+      await downloadPassbookPdf(cust);
+    } catch (err: any) {
+      Alert.alert('PDF Export Error', err?.message || 'Could not generate Passbook PDF.');
+    } finally {
+      setDownloadingPdfId(null);
+    }
+  };
 
   const [customerList, setCustomerList] = useState<Customer[]>([]);
 
@@ -50,7 +222,8 @@ export default function CustomersScreen() {
   useFocusEffect(
     useCallback(() => {
       loadCustomers();
-    }, [loadCustomers])
+      loadDocHistory();
+    }, [loadCustomers, loadDocHistory])
   );
 
   // Open passbook when navigated with viewHistoryId param (prevent re-opening loop)
@@ -141,6 +314,7 @@ export default function CustomersScreen() {
 
   const handleRemoveDoc = async (docType: string) => {
     if (!docModalCustomer) return;
+    const removed = docModalCustomer.documents.find((d: any) => d.docType === docType);
     const updatedDocs = docModalCustomer.documents.filter((d: any) => d.docType !== docType);
     const updatedCustomer: Customer = { ...docModalCustomer, documents: updatedDocs };
     setDocModalCustomer(updatedCustomer);
@@ -148,20 +322,106 @@ export default function CustomersScreen() {
       prev.map((c) => (c.id === docModalCustomer.id ? updatedCustomer : c))
     );
     await CustomerStore.updateCustomer(updatedCustomer);
+    await CustomerStore.logDocumentHistory({
+      customerId: docModalCustomer.id,
+      customerName: docModalCustomer.name,
+      customerCode: docModalCustomer.customerCode,
+      docType,
+      docTitle: removed?.title || docType,
+      fileName: removed?.fileName || removed?.title || docType,
+      action: 'REMOVED',
+      actor: user?.fullName || user?.username || 'Staff',
+    });
+    await loadDocHistory();
   };
 
-  const handleAddSampleDoc = async (title: string, docType: string) => {
+  const applyUploadedDocToVault = async (
+    title: string,
+    docType: string,
+    fileName: string,
+    fileUri: string,
+    isReplace: boolean
+  ) => {
     if (!docModalCustomer) return;
-    const updatedDocs = [
-      ...docModalCustomer.documents,
-      { docType, title, status: 'VERIFIED' as const },
-    ];
+    const nowLabel = new Date().toLocaleDateString('en-IN');
+    const existingIdx = docModalCustomer.documents.findIndex((d: any) => d.docType === docType);
+    const nextDoc = {
+      docType,
+      title,
+      status: 'VERIFIED' as const,
+      fileName,
+      fileUri,
+      uploadedAt: nowLabel,
+    };
+
+    const updatedDocs =
+      existingIdx >= 0
+        ? docModalCustomer.documents.map((d: any, idx: number) => (idx === existingIdx ? nextDoc : d))
+        : [...docModalCustomer.documents, nextDoc];
+
     const updatedCustomer: Customer = { ...docModalCustomer, documents: updatedDocs };
     setDocModalCustomer(updatedCustomer);
     setCustomerList((prev) =>
       prev.map((c) => (c.id === docModalCustomer.id ? updatedCustomer : c))
     );
     await CustomerStore.updateCustomer(updatedCustomer);
+    await CustomerStore.logDocumentHistory({
+      customerId: docModalCustomer.id,
+      customerName: docModalCustomer.name,
+      customerCode: docModalCustomer.customerCode,
+      docType,
+      docTitle: title,
+      fileName,
+      action: existingIdx >= 0 || isReplace ? 'REPLACED' : 'UPLOADED',
+      actor: user?.fullName || user?.username || 'Staff',
+    });
+    await loadDocHistory();
+    setPendingVaultUpload(null);
+  };
+
+  const handleVaultSourcePick = async (source: 'CAMERA' | 'GALLERY' | 'FILE') => {
+    if (!pendingVaultUpload || !docModalCustomer) return;
+    const { title, docType, isReplace } = pendingVaultUpload;
+    try {
+      if (source === 'CAMERA') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Permission Required', 'Allow camera permission to capture documents.');
+          return;
+        }
+        const res = await ImagePicker.launchCameraAsync({ allowsEditing: true, quality: 0.85 });
+        if (!res.canceled && res.assets?.[0]) {
+          const a = res.assets[0];
+          await applyUploadedDocToVault(title, docType, a.fileName || `${docType.toLowerCase()}_${Date.now()}.jpg`, a.uri, isReplace);
+        }
+      } else if (source === 'GALLERY') {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('Permission Required', 'Allow photo library access to pick documents.');
+          return;
+        }
+        const res = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ImagePicker.MediaTypeOptions.Images,
+          allowsEditing: true,
+          quality: 0.85,
+        });
+        if (!res.canceled && res.assets?.[0]) {
+          const a = res.assets[0];
+          await applyUploadedDocToVault(title, docType, a.fileName || `${docType.toLowerCase()}_${Date.now()}.jpg`, a.uri, isReplace);
+        }
+      } else {
+        const res = await DocumentPicker.getDocumentAsync({
+          type: ['application/pdf', 'image/*'],
+          copyToCacheDirectory: true,
+        });
+        if (!res.canceled && res.assets?.[0]) {
+          const a = res.assets[0];
+          await applyUploadedDocToVault(title, docType, a.name || `${docType.toLowerCase()}_${Date.now()}.pdf`, a.uri, isReplace);
+        }
+      }
+    } catch (err: any) {
+      Alert.alert('Upload Error', err?.message || 'Unable to attach file.');
+    }
   };
 
   const navigateToCollect = (cust: Customer) => {
@@ -178,15 +438,35 @@ export default function CustomersScreen() {
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title={isSalesperson ? 'Borrowers' : 'Clients'}
-        subtitle={isSalesperson ? 'Assigned Route 1 • Active Roster' : 'All Branches & Field Routes'}
+        title={isSalesperson ? t('clients.borrowersTitle') : t('clients.clientsTitle')}
+        subtitle={isSalesperson ? t('clients.salesSub') : t('clients.mgrSub')}
         rightAction={
-          <Button
-            title="+ Client"
-            size="sm"
-            variant="primary"
-            onPress={() => router.push('/new-customer')}
-          />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TouchableOpacity
+              onPress={() => {
+                loadDocHistory();
+                setDocHistoryModalVisible(true);
+              }}
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F1F5F9',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Open Document History"
+            >
+              <Ionicons name="time-outline" size={18} color={colors.primary} />
+            </TouchableOpacity>
+            <Button
+              title={t('clients.addBtn')}
+              size="sm"
+              variant="primary"
+              onPress={() => router.push('/new-customer')}
+            />
+          </View>
         }
       />
 
@@ -205,7 +485,7 @@ export default function CustomersScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search by name, phone, voter ID..."
+            placeholder={t('clients.searchPlaceholder')}
             placeholderTextColor={colors.textTertiary}
             style={[styles.searchInput, { color: colors.charcoal }]}
           />
@@ -247,12 +527,12 @@ export default function CustomersScreen() {
                   ]}
                 >
                   {st === 'ALL'
-                    ? 'All'
+                    ? t('clients.filterAll')
                     : st === 'ACTIVE'
-                    ? 'Active Loans'
+                    ? t('clients.filterActive')
                     : st === 'SUBMITTED'
-                    ? 'KYC Pending'
-                    : 'Verified'}
+                    ? t('clients.filterPending')
+                    : t('clients.filterVerified')}
                 </Text>
               </TouchableOpacity>
             );
@@ -269,19 +549,19 @@ export default function CustomersScreen() {
             <View style={[styles.emptyIconCircle, { backgroundColor: colors.surfaceMuted }]}>
               <Ionicons name="search" size={28} color={colors.textSecondary} />
             </View>
-            <Text style={[styles.emptyTitle, { color: colors.charcoal }]}>No borrowers found</Text>
+            <Text style={[styles.emptyTitle, { color: colors.charcoal }]}>{t('clients.emptyTitle')}</Text>
             <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
-              Try searching with another name, phone number, or Voter ID.
+              {t('clients.emptySub')}
             </Text>
           </View>
         ) : (
           filteredCustomers.map((cust) => {
             const isExpanded = expandedCustomerId === cust.id;
             const historyCount = cust.paymentHistory?.length || 0;
-            const totalLoan = cust.totalLoanPaise || 5000000;
+            const totalLoan = cust.totalLoanPaise || 0;
             const remainingBalance = cust.outstandingPrincipalPaise || 0;
             const totalRepaid = Math.max(0, totalLoan - remainingBalance);
-            const repaidPercent = Math.min(100, Math.round((totalRepaid / totalLoan) * 100));
+            const repaidPercent = totalLoan > 0 ? Math.min(100, Math.round((totalRepaid / totalLoan) * 100)) : 0;
 
             return (
               <Card key={cust.id} style={styles.customerCard}>
@@ -321,7 +601,7 @@ export default function CustomersScreen() {
 
                   <View style={styles.headerRightCol}>
                     <Badge
-                      label={cust.status === 'ACTIVE' ? 'Active' : cust.status === 'SUBMITTED' ? 'KYC Pending' : 'Verified'}
+                      label={cust.status === 'ACTIVE' ? t('clients.statusActive') : cust.status === 'SUBMITTED' ? t('clients.statusPending') : t('clients.statusVerified')}
                       variant={cust.status === 'ACTIVE' ? 'success' : cust.status === 'SUBMITTED' ? 'warning' : 'primary'}
                     />
                     <View
@@ -348,8 +628,8 @@ export default function CustomersScreen() {
                         ]}
                       >
                         {cust.duePaise > 0
-                          ? `Due: ₹${(cust.duePaise / 100).toLocaleString('en-IN')}`
-                          : 'Settled'}
+                          ? `${t('clients.duePrefix')}: ₹${(cust.duePaise / 100).toLocaleString('en-IN')}`
+                          : t('clients.settled')}
                       </Text>
                     </View>
                   </View>
@@ -371,19 +651,19 @@ export default function CustomersScreen() {
                       ) : null}
                     </View>
                     <Text style={[styles.repaidPercentText, { color: colors.primary }]}>
-                      {repaidPercent}% Repaid
+                      {repaidPercent}% {t('clients.repaidSuffix')}
                     </Text>
                   </View>
 
                   <View style={styles.balanceDataRow}>
                     <View>
-                      <Text style={[styles.balanceSubLabel, { color: colors.textSecondary }]}>Outstanding Balance</Text>
+                      <Text style={[styles.balanceSubLabel, { color: colors.textSecondary }]}>{t('clients.outstandingBalance')}</Text>
                       <Text style={[styles.balanceValue, { color: colors.charcoal }]}>
                         ₹{(remainingBalance / 100).toLocaleString('en-IN')}.00
                       </Text>
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={[styles.balanceSubLabel, { color: colors.textSecondary }]}>Total Sanctioned</Text>
+                      <Text style={[styles.balanceSubLabel, { color: colors.textSecondary }]}>{t('clients.totalSanctioned')}</Text>
                       <Text style={[styles.sanctionedValue, { color: colors.textSecondary }]}>
                         ₹{(totalLoan / 100).toLocaleString('en-IN')}
                       </Text>
@@ -424,29 +704,58 @@ export default function CustomersScreen() {
                   >
                     <Ionicons name="book-outline" size={15} color={colors.primary} style={{ marginRight: 6 }} />
                     <Text style={[styles.actionPassbookText, { color: colors.charcoal }]}>
-                      Passbook {historyCount > 0 ? `(${historyCount})` : ''}
+                      {t('clients.passbook')} {historyCount > 0 ? `(${historyCount})` : ''}
                     </Text>
                   </TouchableOpacity>
 
-                  {/* Collect Cash Button - High visibility primary CTA */}
+                  {/* Quick Passbook PDF Download Icon */}
+                  <TouchableOpacity
+                    style={[
+                      styles.actionDetailsToggle,
+                      {
+                        backgroundColor: isDark ? 'rgba(212, 175, 55, 0.14)' : '#FEF3C7',
+                        borderWidth: 1,
+                        borderColor: isDark ? 'rgba(212, 175, 55, 0.35)' : 'rgba(217, 119, 6, 0.35)',
+                      },
+                    ]}
+                    onPress={() => handleDownloadPassbookPdf(cust)}
+                    disabled={downloadingPdfId === cust.id}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Download Passbook PDF for ${cust.name}`}
+                  >
+                    {downloadingPdfId === cust.id ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : (
+                      <Ionicons name="download-outline" size={18} color={colors.primary} />
+                    )}
+                  </TouchableOpacity>
+
+                  {/* Primary Loan / Collect CTA */}
                   <TouchableOpacity
                     style={[
                       styles.actionCollectBtn,
                       {
                         backgroundColor: colors.primary,
-                        shadowColor: colors.primary,
+                        shadowColor: '#000000',
                       },
                     ]}
-                    onPress={() => navigateToCollect(cust)}
+                    onPress={() =>
+                      totalLoan > 0
+                        ? navigateToCollect(cust)
+                        : router.push({ pathname: '/loans', params: { customerId: cust.id } })
+                    }
                     activeOpacity={0.88}
                     accessibilityRole="button"
-                    accessibilityLabel={`Collect cash for ${cust.name}`}
+                    accessibilityLabel={totalLoan > 0 ? `Collect cash for ${cust.name}` : `Apply loan for ${cust.name}`}
                   >
-                    <Ionicons name="wallet" size={15} color="#080808" style={{ marginRight: 6 }} />
+                    <Ionicons name={totalLoan > 0 ? 'wallet' : 'add-circle'} size={15} color="#080808" style={{ marginRight: 6 }} />
                     <Text style={styles.actionCollectText}>
-                      {cust.duePaise > 0
-                        ? `Collect ₹${(cust.duePaise / 100).toLocaleString('en-IN')}`
-                        : 'Collect Cash'}
+                      {totalLoan <= 0
+                        ? 'Apply Loan +'
+                        : cust.duePaise > 0
+                        ? `${t('clients.collect')} ₹${(cust.duePaise / 100).toLocaleString('en-IN')}`
+                        : t('clients.collectCash')}
                     </Text>
                   </TouchableOpacity>
 
@@ -475,14 +784,14 @@ export default function CustomersScreen() {
                     {/* Loan Financial Status Box */}
                     <View style={[styles.loanSummaryBox, { backgroundColor: isDark ? colors.surfaceElevated : colors.surface2, borderColor: colors.border }]}>
                       <View style={styles.summaryRow}>
-                        <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>Total Sanctioned:</Text>
+                        <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>{t('clients.totalSanctioned')}:</Text>
                         <Text style={[styles.summaryVal, { color: colors.charcoal, fontWeight: '600' }]}>
                           ₹{(totalLoan / 100).toLocaleString('en-IN')}.00
                         </Text>
                       </View>
                       <View style={styles.summaryRow}>
                         <Text style={[styles.summaryLabel, { color: colors.success, fontWeight: '600' }]}>
-                          Total Repaid:
+                          {t('clients.totalRepaid')}:
                         </Text>
                         <Text style={[styles.summaryVal, { color: colors.success, fontWeight: '700' }]}>
                           ₹{(totalRepaid / 100).toLocaleString('en-IN')}.00 ({repaidPercent}%)
@@ -490,17 +799,21 @@ export default function CustomersScreen() {
                       </View>
                       <View style={styles.summaryRow}>
                         <Text style={[styles.summaryLabel, { color: colors.primary, fontWeight: '600' }]}>
-                          Remaining Balance:
+                          {t('clients.remainingBalance')}:
                         </Text>
                         <Text style={[styles.summaryVal, { color: colors.primary, fontWeight: '700', fontSize: 13.5 }]}>
                           ₹{(remainingBalance / 100).toLocaleString('en-IN')}.00
                         </Text>
                       </View>
                       <View style={[styles.summaryRow, { borderBottomWidth: 0 }]}>
-                        <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>Installment Rate:</Text>
+                        <Text style={[styles.summaryLabel, { color: colors.textSecondary }]}>{t('clients.installmentRate')}:</Text>
                         <Text style={[styles.summaryVal, { color: colors.charcoal }]}>
-                          ₹{((cust.installmentAmountPaise || 50000) / 100).toLocaleString('en-IN')}.00{' '}
-                          {cust.duePaise > 0 ? `(₹${(cust.duePaise / 100).toLocaleString('en-IN')} Due Today)` : '(Settled for Today)'}
+                          ₹{((cust.installmentAmountPaise || 0) / 100).toLocaleString('en-IN')}.00{' '}
+                          {totalLoan <= 0
+                            ? '(No Active Loan)'
+                            : cust.duePaise > 0
+                            ? `(₹${(cust.duePaise / 100).toLocaleString('en-IN')} ${t('clients.dueToday')})`
+                            : `(${t('clients.settledToday')})`}
                         </Text>
                       </View>
                     </View>
@@ -513,7 +826,7 @@ export default function CustomersScreen() {
                           onPress={() => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cust.address)}`)}
                           style={{ paddingHorizontal: 8, paddingVertical: 3, backgroundColor: 'rgba(212, 175, 55, 0.12)', borderRadius: 6 }}
                         >
-                          <Text style={{ fontSize: 11, color: colors.primary, fontWeight: '700' }}>Maps 📍</Text>
+                          <Text style={{ fontSize: 11, color: colors.primary, fontWeight: '700' }}>{t('clients.maps')}</Text>
                         </TouchableOpacity>
                       </View>
 
@@ -527,13 +840,13 @@ export default function CustomersScreen() {
                       <View style={styles.metaRow}>
                         <Ionicons name="people-outline" size={15} color={colors.primary} />
                         <Text style={[styles.subValue, { color: colors.textSecondary, flex: 1 }]}>
-                          Guarantor: {cust.guarantor.fullName} ({cust.guarantor.relationship}) • {cust.guarantor.mobile}
+                          {t('clients.guarantor')}: {cust.guarantor.fullName} ({cust.guarantor.relationship}) • {cust.guarantor.mobile}
                         </Text>
                         <TouchableOpacity
                           onPress={() => Linking.openURL(`tel:${cust.guarantor.mobile.replace(/[^0-9+]/g, '')}`)}
                           style={{ paddingHorizontal: 8, paddingVertical: 3, backgroundColor: 'rgba(16, 185, 129, 0.12)', borderRadius: 6 }}
                         >
-                          <Text style={{ fontSize: 11, color: '#10B981', fontWeight: '700' }}>Call 📞</Text>
+                          <Text style={{ fontSize: 11, color: '#10B981', fontWeight: '700' }}>{t('clients.call')}</Text>
                         </TouchableOpacity>
                       </View>
 
@@ -543,7 +856,7 @@ export default function CustomersScreen() {
                           style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 7, backgroundColor: 'rgba(16, 185, 129, 0.12)', borderRadius: 8, borderWidth: 1, borderColor: '#10B981' }}
                         >
                           <Ionicons name="call" size={13} color="#10B981" style={{ marginRight: 4 }} />
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#10B981' }}>Call Borrower</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#10B981' }}>{t('clients.callBorrower')}</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity
@@ -555,7 +868,7 @@ export default function CustomersScreen() {
                           style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 7, backgroundColor: 'rgba(37, 211, 102, 0.12)', borderRadius: 8, borderWidth: 1, borderColor: '#25D366' }}
                         >
                           <Ionicons name="logo-whatsapp" size={13} color="#25D366" style={{ marginRight: 4 }} />
-                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#25D366' }}>WhatsApp</Text>
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: '#25D366' }}>{t('clients.whatsapp')}</Text>
                         </TouchableOpacity>
                       </View>
 
@@ -563,7 +876,7 @@ export default function CustomersScreen() {
                         <View style={styles.metaRow}>
                           <Ionicons name="finger-print" size={15} color="#10B981" />
                           <Text style={[styles.subValue, { color: '#10B981', flex: 1, fontWeight: '600' }]}>
-                            Borrower Thumbprint: Verified & Stored (Quality: {cust.biometrics.qualityScore || 98}%)
+                            {t('clients.borrowerThumb')} ({t('clients.quality')}: {cust.biometrics.qualityScore || 98}%)
                           </Text>
                         </View>
                       )}
@@ -572,7 +885,19 @@ export default function CustomersScreen() {
                         <View style={styles.metaRow}>
                           <Ionicons name="finger-print" size={15} color="#10B981" />
                           <Text style={[styles.subValue, { color: '#10B981', flex: 1, fontWeight: '600' }]}>
-                            Guarantor Thumbprint: Verified & Stored (Quality: {cust.guarantor.biometrics.qualityScore || 96}%)
+                            {t('clients.guarantorThumb')} ({t('clients.quality')}: {cust.guarantor.biometrics.qualityScore || 96}%)
+                          </Text>
+                        </View>
+                      )}
+
+                      {(enachByCust[cust.id] || cust.loanMeta?.nachMandateRef?.startsWith('SUB_')) && (
+                        <View style={styles.metaRow}>
+                          <Ionicons name="repeat" size={15} color="#2563EB" />
+                          <Text style={[styles.subValue, { color: '#2563EB', flex: 1, fontWeight: '600' }]}>
+                            eNACH: {(enachByCust[cust.id]?.subId || cust.loanMeta?.nachMandateRef)} • {(enachByCust[cust.id]?.status || cust.loanMeta?.nachStatus || 'INITIALIZED')}
+                            {(enachByCust[cust.id]?.amountRupees || cust.loanMeta?.nachAmountRupees)
+                              ? ` • ₹${enachByCust[cust.id]?.amountRupees || cust.loanMeta?.nachAmountRupees}/${enachByCust[cust.id]?.intervalType || cust.loanMeta?.nachIntervalType || 'MONTH'}`
+                              : ''}
                           </Text>
                         </View>
                       )}
@@ -585,7 +910,7 @@ export default function CustomersScreen() {
                         onPress={() => navigateToCollect(cust)}
                       >
                         <Ionicons name="wallet" size={14} color="#FFFFFF" style={{ marginRight: 4 }} />
-                        <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>Collect Payment</Text>
+                        <Text style={[styles.actionBtnText, { color: '#FFFFFF' }]}>{t('clients.collectPayment')}</Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
@@ -594,7 +919,7 @@ export default function CustomersScreen() {
                       >
                         <Ionicons name="book-outline" size={14} color={colors.charcoal} style={{ marginRight: 4 }} />
                         <Text style={[styles.actionBtnText, { color: colors.charcoal }]}>
-                          Passbook ({historyCount})
+                          {t('clients.passbook')} ({historyCount})
                         </Text>
                       </TouchableOpacity>
 
@@ -603,7 +928,22 @@ export default function CustomersScreen() {
                         onPress={() => setDocModalCustomer(cust)}
                       >
                         <Ionicons name="document-text-outline" size={14} color={colors.charcoal} style={{ marginRight: 4 }} />
-                        <Text style={[styles.actionBtnText, { color: colors.charcoal }]}>Docs</Text>
+                        <Text style={[styles.actionBtnText, { color: colors.charcoal }]}>{t('clients.docs')}</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[styles.actionBtn, { backgroundColor: isDark ? 'rgba(10,132,255,0.16)' : '#EFF6FF', borderWidth: 1, borderColor: '#3B82F6' }]}
+                        onPress={() => handleCustomerEnach(cust)}
+                        disabled={enachBusyId === cust.id}
+                      >
+                        {enachBusyId === cust.id ? (
+                          <ActivityIndicator size="small" color="#2563EB" style={{ marginRight: 4 }} />
+                        ) : (
+                          <Ionicons name="repeat" size={14} color="#2563EB" style={{ marginRight: 4 }} />
+                        )}
+                        <Text style={[styles.actionBtnText, { color: '#2563EB' }]}>
+                          {(enachByCust[cust.id] || cust.loanMeta?.nachMandateRef?.startsWith('SUB_')) ? 'eNACH Status' : 'eNACH'}
+                        </Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
@@ -621,7 +961,7 @@ export default function CustomersScreen() {
                         }
                       >
                         <Ionicons name="create-outline" size={14} color={colors.charcoal} style={{ marginRight: 4 }} />
-                        <Text style={[styles.actionBtnText, { color: colors.charcoal }]}>Edit</Text>
+                        <Text style={[styles.actionBtnText, { color: colors.charcoal }]}>{t('clients.edit')}</Text>
                       </TouchableOpacity>
 
                       <TouchableOpacity
@@ -629,7 +969,7 @@ export default function CustomersScreen() {
                         onPress={() => handleDeleteCustomer(cust.id, cust.name)}
                       >
                         <Ionicons name="trash-outline" size={14} color={colors.error} style={{ marginRight: 4 }} />
-                        <Text style={[styles.actionBtnText, { color: colors.error }]}>Archive</Text>
+                        <Text style={[styles.actionBtnText, { color: colors.error }]}>{t('clients.archive')}</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -662,11 +1002,41 @@ export default function CustomersScreen() {
 
               <View style={styles.modalHeader}>
                 <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={[styles.modalTitle, { color: colors.charcoal }]}>Borrower Passbook</Text>
+                  <Text style={[styles.modalTitle, { color: colors.charcoal }]}>{t('clients.passbookTitle')}</Text>
                   <Text style={[styles.modalSubtitle, { color: colors.primary }]}>
                     {historyModalCustomer.name} ({historyModalCustomer.customerCode}) • {historyModalCustomer.loanType}
                   </Text>
                 </View>
+
+                <TouchableOpacity
+                  onPress={() => handleDownloadPassbookPdf(historyModalCustomer)}
+                  disabled={downloadingPdfId === historyModalCustomer.id}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 5,
+                    backgroundColor: isDark ? 'rgba(212, 175, 55, 0.18)' : '#FEF3C7',
+                    borderColor: isDark ? 'rgba(212, 175, 55, 0.45)' : '#F59E0B',
+                    borderWidth: 1,
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    borderRadius: radii.pill,
+                    marginRight: 8,
+                  }}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="Download Passbook PDF"
+                >
+                  {downloadingPdfId === historyModalCustomer.id ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                  ) : (
+                    <Ionicons name="download-outline" size={16} color={colors.primary} />
+                  )}
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: colors.charcoal }}>
+                    PDF
+                  </Text>
+                </TouchableOpacity>
+
                 <TouchableOpacity
                   onPress={handleClosePassbook}
                   style={styles.closeBtn}
@@ -681,16 +1051,16 @@ export default function CustomersScreen() {
               {/* Outstanding Balance Banner */}
               <View style={[styles.ledgerHeroBanner, { backgroundColor: colors.primarySoft, borderColor: colors.primaryBorder }]}>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.ledgerHeroLabel, { color: colors.primaryText }]}>REMAINING BALANCE</Text>
+                  <Text style={[styles.ledgerHeroLabel, { color: colors.primaryText }]}>{t('clients.remainingLabel')}</Text>
                   <Text style={[styles.ledgerHeroAmount, { color: colors.charcoal }]}>
                     ₹{((historyModalCustomer.outstandingPrincipalPaise || 0) / 100).toLocaleString('en-IN')}.00
                   </Text>
                   <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-                    Total Sanctioned: ₹{((historyModalCustomer.totalLoanPaise || 5000000) / 100).toLocaleString('en-IN')}
+                    {t('clients.totalSanctioned')}: ₹{((historyModalCustomer.totalLoanPaise || 0) / 100).toLocaleString('en-IN')}
                   </Text>
                 </View>
                 <Button
-                  title="Collect"
+                  title={t('clients.collect')}
                   size="sm"
                   variant="primary"
                   onPress={() => {
@@ -703,7 +1073,7 @@ export default function CustomersScreen() {
 
               {/* Transactions Ledger List */}
               <Text style={[styles.sectionSubHead, { color: colors.textSecondary, marginTop: spacing[4] }]}>
-                COLLECTION TRANSACTIONS ({historyModalCustomer.paymentHistory?.length || 0})
+                {t('clients.transactionsHeading')} ({historyModalCustomer.paymentHistory?.length || 0})
               </Text>
 
               <ScrollView style={{ marginTop: spacing[2], maxHeight: 320 }} showsVerticalScrollIndicator={false}>
@@ -711,10 +1081,10 @@ export default function CustomersScreen() {
                   <View style={{ padding: 24, alignItems: 'center' }}>
                     <Ionicons name="receipt-outline" size={32} color={colors.textSecondary} style={{ marginBottom: 8 }} />
                     <Text style={{ color: colors.charcoal, fontWeight: '600', fontSize: 15 }}>
-                      No payment receipts yet
+                      {t('clients.noTxTitle')}
                     </Text>
                     <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
-                      Collections performed on this borrower will automatically deduct the balance and appear here.
+                      {t('clients.noTxSub')}
                     </Text>
                   </View>
                 ) : (
@@ -780,12 +1150,22 @@ export default function CustomersScreen() {
                 )}
               </ScrollView>
 
-              <Button
-                title="Close Passbook"
-                variant="outline"
-                onPress={handleClosePassbook}
-                style={{ marginTop: spacing[4] }}
-              />
+              <View style={{ flexDirection: 'row', gap: spacing[3], marginTop: spacing[4] }}>
+                <Button
+                  title={t('clients.downloadPdf')}
+                  variant="primary"
+                  icon={<Ionicons name="download-outline" size={16} color="#080808" />}
+                  loading={downloadingPdfId === historyModalCustomer.id}
+                  onPress={() => handleDownloadPassbookPdf(historyModalCustomer)}
+                  style={{ flex: 1 }}
+                />
+                <Button
+                  title={t('clients.closePassbook')}
+                  variant="outline"
+                  onPress={handleClosePassbook}
+                  style={{ flex: 1 }}
+                />
+              </View>
             </View>
           </View>
         </Modal>
@@ -812,7 +1192,7 @@ export default function CustomersScreen() {
 
               <View style={styles.modalHeader}>
                 <View>
-                  <Text style={[styles.modalTitle, { color: colors.charcoal }]}>Document Vault</Text>
+                  <Text style={[styles.modalTitle, { color: colors.charcoal }]}>{t('clients.docVaultTitle')}</Text>
                   <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
                     {docModalCustomer.name} ({docModalCustomer.customerCode})
                   </Text>
@@ -825,7 +1205,7 @@ export default function CustomersScreen() {
               <ScrollView style={{ maxHeight: 380 }} showsVerticalScrollIndicator={false}>
                 {docModalCustomer.documents.length === 0 ? (
                   <Text style={{ color: colors.textSecondary, padding: 16, textAlign: 'center' }}>
-                    No documents uploaded yet.
+                    {t('clients.noDocs')}
                   </Text>
                 ) : (
                   docModalCustomer.documents.map((doc: any, idx: number) => (
@@ -833,46 +1213,205 @@ export default function CustomersScreen() {
                       <View style={{ flex: 1, paddingRight: 8 }}>
                         <Text style={[styles.modalDocTitle, { color: colors.charcoal }]}>{doc.title}</Text>
                         <Text style={{ fontSize: 11, color: colors.success }}>
-                          Status: {doc.status} • Encrypted in Vault
+                          {doc.status} • {doc.fileName ? doc.fileName : t('clients.encryptedVault')}
+                          {doc.uploadedAt ? ` (${doc.uploadedAt})` : ''}
                         </Text>
                       </View>
-                      <TouchableOpacity
-                        onPress={() => handleRemoveDoc(doc.docType)}
-                        style={styles.removeDocBtn}
-                      >
-                        <Text style={{ color: colors.error, fontSize: 12, fontWeight: '600' }}>Remove</Text>
-                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <TouchableOpacity
+                          onPress={() =>
+                            setPendingVaultUpload({
+                              title: doc.title,
+                              docType: doc.docType,
+                              isReplace: true,
+                            })
+                          }
+                          style={[
+                            styles.removeDocBtn,
+                            { backgroundColor: 'rgba(212,175,55,0.12)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+                          ]}
+                        >
+                          <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Replace</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => handleRemoveDoc(doc.docType)}
+                          style={styles.removeDocBtn}
+                        >
+                          <Text style={{ color: colors.error, fontSize: 12, fontWeight: '600' }}>{t('clients.remove')}</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   ))
                 )}
               </ScrollView>
 
-              <View style={styles.modalActions}>
-                <Button
-                  title="+ Bank Statement"
-                  size="sm"
-                  variant="outline"
-                  onPress={() => handleAddSampleDoc('Bank Statement (Latest 6M)', 'BANK_STATEMENT')}
-                  style={{ flex: 1 }}
-                />
-                <Button
-                  title="+ Attach Photo"
-                  size="sm"
-                  variant="outline"
-                  onPress={() => handleAddSampleDoc('Customer Live Photo', 'PHOTO')}
-                  style={{ flex: 1 }}
-                />
-              </View>
+              {pendingVaultUpload ? (
+                <View style={{ marginTop: spacing[3], padding: spacing[3], borderRadius: radii.md, backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : '#F8FAFC', borderWidth: 1, borderColor: colors.border }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.charcoal, marginBottom: 8 }}>
+                    Select file source for: {pendingVaultUpload.title}
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <Button title="Camera" size="sm" variant="outline" onPress={() => handleVaultSourcePick('CAMERA')} style={{ flex: 1 }} />
+                    <Button title="Gallery" size="sm" variant="outline" onPress={() => handleVaultSourcePick('GALLERY')} style={{ flex: 1 }} />
+                    <Button title="PDF / File" size="sm" variant="primary" onPress={() => handleVaultSourcePick('FILE')} style={{ flex: 1 }} />
+                  </View>
+                  <TouchableOpacity onPress={() => setPendingVaultUpload(null)} style={{ alignSelf: 'center', marginTop: 8 }}>
+                    <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <View style={styles.modalActions}>
+                  <Button
+                    title="+ Bank Statement"
+                    size="sm"
+                    variant="outline"
+                    onPress={() =>
+                      setPendingVaultUpload({
+                        title: 'Bank Statement (3-6 Months)',
+                        docType: 'BANK_STATEMENT',
+                        isReplace: false,
+                      })
+                    }
+                    style={{ flex: 1 }}
+                  />
+                  <Button
+                    title="+ Attach Photo / Bond"
+                    size="sm"
+                    variant="outline"
+                    onPress={() =>
+                      setPendingVaultUpload({
+                        title: 'Customer / Bond Document',
+                        docType: 'BOND_PAPERS',
+                        isReplace: false,
+                      })
+                    }
+                    style={{ flex: 1 }}
+                  />
+                </View>
+              )}
 
               <Button
                 title="Done"
                 variant="primary"
-                onPress={() => setDocModalCustomer(null)}
+                onPress={() => {
+                  setPendingVaultUpload(null);
+                  setDocModalCustomer(null);
+                }}
                 style={{ marginTop: spacing[4] }}
               />
             </View>
           </View>
         </Modal>
+      )}
+
+      {/* 3. GLOBAL DOCUMENT HISTORY AUDIT MODAL */}
+      <Modal
+        visible={docHistoryModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setDocHistoryModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => setDocHistoryModalVisible(false)}
+          />
+          <View style={[styles.modalCard, { backgroundColor: colors.surface, maxHeight: '85%' }]}>
+            <View style={styles.grabberContainer}>
+              <View style={[styles.grabber, { backgroundColor: colors.borderStrong }]} />
+            </View>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={[styles.modalTitle, { color: colors.charcoal }]}>Document History</Text>
+                <Text style={[styles.modalSubtitle, { color: colors.textSecondary }]}>
+                  Live audit log of all uploaded, replaced & removed files
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setDocHistoryModalVisible(false)} style={styles.closeBtn}>
+                <Ionicons name="close" size={22} color={colors.charcoal} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 400 }} showsVerticalScrollIndicator={false}>
+              {docHistoryList.length === 0 ? (
+                <View style={{ padding: 28, alignItems: 'center' }}>
+                  <Ionicons name="folder-open-outline" size={32} color={colors.textSecondary} style={{ marginBottom: 8 }} />
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: colors.charcoal }}>
+                    No document activity logged yet
+                  </Text>
+                  <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 4, textAlign: 'center' }}>
+                    Uploading, replacing, or removing KYC & bond documents will automatically record here with timestamps.
+                  </Text>
+                </View>
+              ) : (
+                docHistoryList.map((item) => (
+                  <View
+                    key={item.id}
+                    style={[
+                      styles.modalDocRow,
+                      { borderBottomColor: colors.separator, alignItems: 'flex-start' },
+                    ]}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={[styles.modalDocTitle, { color: colors.charcoal }]}>
+                        {item.docTitle} • {item.customerName}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 2 }}>
+                        File: {item.fileName} ({item.customerCode})
+                      </Text>
+                      <Text style={{ fontSize: 10.5, color: colors.textTertiary, marginTop: 2 }}>
+                        {item.timestamp} • By {item.actor}
+                      </Text>
+                    </View>
+                    <Badge
+                      label={item.action}
+                      variant={
+                        item.action === 'UPLOADED'
+                          ? 'success'
+                          : item.action === 'REPLACED'
+                          ? 'primary'
+                          : 'warning'
+                      }
+                    />
+                  </View>
+                ))
+              )}
+            </ScrollView>
+
+            <Button
+              title="Close Document History"
+              variant="outline"
+              onPress={() => setDocHistoryModalVisible(false)}
+              style={{ marginTop: spacing[4] }}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {enachModalCustomer && (
+        <EnachSetupModal
+          visible={!!enachModalCustomer}
+          borrowerName={enachModalCustomer.name}
+          borrowerMobile={enachModalCustomer.mobile}
+          bankSummary={
+            enachModalCustomer.bankAccount?.accountNumber
+              ? `${enachModalCustomer.bankAccount.bankName || 'Bank'} • A/C ${enachModalCustomer.bankAccount.accountNumber} (${enachModalCustomer.bankAccount.ifsc})`
+              : undefined
+          }
+          defaultAmountRupees={Math.max(100, Math.round((enachModalCustomer.installmentAmountPaise || 50000) / 100))}
+          defaultFrequency={
+            (enachModalCustomer.loanType || '').toUpperCase().includes('DAILY')
+              ? 'DAY'
+              : (enachModalCustomer.loanType || '').toUpperCase().includes('WEEKLY')
+              ? 'WEEK'
+              : 'MONTH'
+          }
+          defaultCycles={12}
+          loading={enachBusyId === enachModalCustomer.id}
+          onClose={() => setEnachModalCustomer(null)}
+          onConfirm={handleConfirmCustomerEnach}
+        />
       )}
     </View>
   );

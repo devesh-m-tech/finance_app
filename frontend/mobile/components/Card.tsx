@@ -28,8 +28,8 @@ export const Card: React.FC<CardProps> = ({
         };
       case 'gold':
         return {
-          backgroundColor: isDark ? '#1F1B12' : '#FFFFFF',
-          borderColor: isDark ? 'rgba(212, 175, 55, 0.40)' : 'rgba(212, 175, 55, 0.35)',
+          backgroundColor: colors.surface,
+          borderColor: colors.separator,
           borderWidth: 1,
         };
       case 'silver':

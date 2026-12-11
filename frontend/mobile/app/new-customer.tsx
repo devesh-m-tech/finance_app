@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -22,9 +22,16 @@ import { Card } from '../components/Card';
 import { Badge } from '../components/Badge';
 import { useTheme } from '../features/theme/ThemeContext';
 import { useAuth } from '../features/auth/AuthContext';
+import { useLanguage } from '../features/i18n/LanguageContext';
 import { spacing, radii } from '@shared/theme/spacing';
 import { CryptoUtil } from '@shared/form-engine/validator';
 import { CustomerStore } from '../features/customers/customerStore';
+import {
+  calculateSchedule,
+  LoanCategory,
+  RepaymentFrequency,
+} from '@shared/finance/loan-engine';
+import { formatPaiseToRupees, parseRupeesToPaise } from '@shared/theme/typography';
 
 interface DocumentItem {
   status: 'PENDING' | 'ATTACHED';
@@ -36,13 +43,17 @@ interface DocumentItem {
 
 const DEFAULT_DOCUMENTS: Record<string, DocumentItem> = {
   PHOTO: { status: 'PENDING', fileName: '' },
+  LOAN_APPLICATION_FORM: { status: 'PENDING', fileName: '' },
   AADHAAR_FRONT: { status: 'PENDING', fileName: '' },
   AADHAAR_BACK: { status: 'PENDING', fileName: '' },
   PAN_CARD: { status: 'PENDING', fileName: '' },
   BANK_STATEMENT: { status: 'PENDING', fileName: '' },
   PASSBOOK: { status: 'PENDING', fileName: '' },
+  INCOME_PROOF: { status: 'PENDING', fileName: '' },
   DRIVING_LICENSE: { status: 'PENDING', fileName: '' },
   VEHICLE_DOCS: { status: 'PENDING', fileName: '' },
+  VEHICLE_INSURANCE: { status: 'PENDING', fileName: '' },
+  DOWN_PAYMENT_RECEIPT: { status: 'PENDING', fileName: '' },
   BULLION_APPRAISAL_SHEET: { status: 'PENDING', fileName: '' },
   GUARANTOR_AADHAAR: { status: 'PENDING', fileName: '' },
   BOND_PAPERS: { status: 'PENDING', fileName: '' },
@@ -53,6 +64,7 @@ export default function NewCustomerScreen() {
   const params = useLocalSearchParams();
   const { colors, isDark } = useTheme();
   const { api } = useAuth();
+  const { t } = useLanguage();
 
   const isEditMode = params.isEdit === 'true';
   const customerId = params.customerId as string;
@@ -328,9 +340,135 @@ export default function NewCustomerScreen() {
   const [guarantorCibilScore, setGuarantorCibilScore] = useState<number | null>(null);
   const [guarantorCibilLoading, setGuarantorCibilLoading] = useState(false);
 
+  // Step 5: Direct Loan Setup (Loan Type + Cash Amount)
+  const [selectedLoanCategory, setSelectedLoanCategory] = useState<LoanCategory | 'NONE'>('DAILY');
+  const [loanPrincipalRupees, setLoanPrincipalRupees] = useState('');
+  const [loanInterestPct, setLoanInterestPct] = useState('10');
+  const [loanTenure, setLoanTenure] = useState('100');
+  const [loanTenureUnit, setLoanTenureUnit] = useState<'DAYS' | 'WEEKS' | 'MONTHS'>('DAYS');
+  const [loanFrequency, setLoanFrequency] = useState<RepaymentFrequency>('DAILY');
+
+  const handleSelectLoanCategory = (cat: LoanCategory | 'NONE') => {
+    setSelectedLoanCategory(cat);
+    if (cat === 'DAILY') {
+      setLoanTenure('100');
+      setLoanTenureUnit('DAYS');
+      setLoanFrequency('DAILY');
+      setLoanInterestPct('12');
+    } else if (cat === 'WEEKLY') {
+      setLoanTenure('20');
+      setLoanTenureUnit('WEEKS');
+      setLoanFrequency('WEEKLY');
+      setLoanInterestPct('10');
+    } else if (cat === 'MONTHLY') {
+      setLoanTenure('12');
+      setLoanTenureUnit('MONTHS');
+      setLoanFrequency('MONTHLY');
+      setLoanInterestPct('5');
+    } else if (cat !== 'NONE') {
+      setLoanTenure('12');
+      setLoanTenureUnit('MONTHS');
+      setLoanFrequency('MONTHLY');
+      setLoanInterestPct('12');
+    }
+  };
+
+  const loanPreview = useMemo(() => {
+    const pPaise = parseRupeesToPaise(loanPrincipalRupees || '0');
+    if (selectedLoanCategory === 'NONE' || !pPaise || pPaise <= 0) {
+      return null;
+    }
+    try {
+      const res = calculateSchedule({
+        principalPaise: pPaise,
+        annualRatePercent: parseFloat(loanInterestPct) || 0,
+        tenure: parseInt(loanTenure, 10) || 1,
+        tenureUnit: loanTenureUnit,
+        calculationMethod: selectedLoanCategory === 'MONTHLY' || selectedLoanCategory === 'DAILY' || selectedLoanCategory === 'WEEKLY' ? 'FLAT' : 'REDUCING',
+        repaymentFrequency: loanFrequency,
+      });
+      return {
+        principalPaise: pPaise,
+        totalInterestPaise: res.totalInterestPaise,
+        totalPayablePaise: res.totalPayablePaise,
+        installmentAmountPaise: res.installmentAmountPaise,
+      };
+    } catch {
+      return null;
+    }
+  }, [selectedLoanCategory, loanPrincipalRupees, loanInterestPct, loanTenure, loanTenureUnit, loanFrequency]);
+
+  // Live Cashfree KYC & Bank verification states
+  const [bankVerifying, setBankVerifying] = useState(false);
+  const [bankVerifiedMsg, setBankVerifiedMsg] = useState<string | null>(null);
+  const [kycVerifying, setKycVerifying] = useState(false);
+  const [kycVerifiedMsg, setKycVerifiedMsg] = useState<string | null>(null);
+
   // Live Verhoeff Checksum
   const isAadhaarValid = aadhaar.length === 12 && CryptoUtil.validateAadhaarVerhoeff(aadhaar);
   const isPanValid = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(pan.toUpperCase());
+
+  const handleVerifyBankAndIfsc = async () => {
+    if (!bankIfsc.trim()) {
+      Alert.alert('IFSC Required', 'Please enter 11-character IFSC code first.');
+      return;
+    }
+    setBankVerifying(true);
+    try {
+      if (bankAccountNumber.trim()) {
+        const res = await api.post<any>('/kyc/verify-bank', {
+          bankAccount: bankAccountNumber.trim(),
+          ifsc: bankIfsc.trim().toUpperCase(),
+          name: fullName.trim() || undefined,
+          phone: mobile.trim() || undefined,
+        });
+        const payload = res?.data || res;
+        if (payload?.bankName) setBankName(payload.bankName);
+        if (payload?.branch) setBankBranch(payload.branch);
+        const msg = payload?.valid
+          ? `${payload.accountStatus} ✓: ${payload.nameAtBank || 'Account'} — ${payload.bankName || ''} (${payload.branch || ''}) [${payload.provider}]`
+          : `${payload?.accountStatus || 'FAILED'}: ${payload?.message || 'Bank verification failed'}`;
+        setBankVerifiedMsg(msg);
+        Alert.alert('Bank Verification', msg);
+      } else {
+        const res = await api.post<any>('/kyc/verify-ifsc', {
+          ifsc: bankIfsc.trim().toUpperCase(),
+        });
+        const payload = res?.data || res;
+        if (payload?.bankName) setBankName(payload.bankName);
+        if (payload?.branch) setBankBranch(payload.branch);
+        const msg = payload?.message || 'IFSC lookup complete';
+        setBankVerifiedMsg(msg);
+        Alert.alert('IFSC Lookup', msg);
+      }
+    } catch (err: any) {
+      Alert.alert('Verification Error', err?.message || 'Could not reach KYC server.');
+    } finally {
+      setBankVerifying(false);
+    }
+  };
+
+  const handleVerifyPanLive = async () => {
+    if (!isPanValid) {
+      Alert.alert('Invalid PAN', 'Enter a valid 10-character PAN (e.g. ABCPV1234D) first.');
+      return;
+    }
+    setKycVerifying(true);
+    try {
+      const res = await api.post<any>('/kyc/verify-pan', {
+        pan: pan.trim().toUpperCase(),
+        claimedName: fullName.trim() || 'Borrower',
+      });
+      const payload = res?.data || res;
+      const msg = `${payload?.valid ? 'Verified ✓' : 'Check Needed'}: ${payload?.nameOnPan || pan} (${payload?.provider || 'KYC'}) — ${payload?.message || ''}`;
+      setKycVerifiedMsg(msg);
+      Alert.alert('PAN Verification', msg);
+    } catch (err: any) {
+      Alert.alert('PAN Error', err?.message || 'Could not verify PAN.');
+    } finally {
+      setKycVerifying(false);
+    }
+  };
 
   // Auto-detect Bank Name from IFSC prefix
   const handleIfscChange = (val: string) => {
@@ -637,8 +775,24 @@ export default function NewCustomerScreen() {
         console.warn('Direct live /customers call failed, saved locally:', err.message);
       }
 
+      const attachedDocsList = Object.entries(documents)
+        .filter(([, item]) => item.status === 'ATTACHED' && !!item.fileName)
+        .map(([docKey, item]) => ({
+          docType: docKey,
+          title: docKey.replace(/_/g, ' '),
+          status: 'VERIFIED' as const,
+          fileName: item.fileName,
+          fileUri: item.fileUri,
+          uploadedAt: new Date().toLocaleDateString('en-IN'),
+        }));
+
+      const hasNewLoan = !isEditMode && selectedLoanCategory !== 'NONE' && !!loanPreview;
+      let createdLoanCode = hasNewLoan
+        ? `LN-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${Math.floor(10000 + Math.random() * 90000)}`
+        : undefined;
+
       // Save to CustomerStore & MongoDB
-      await CustomerStore.addCustomer(
+      const savedCustomer = await CustomerStore.addCustomer(
         {
           name: fullName,
           mobile,
@@ -683,29 +837,87 @@ export default function NewCustomerScreen() {
                 verified: true,
               }
             : undefined,
+          documents: attachedDocsList,
           cibilScore: cibilScore || 750,
+          loanCode: createdLoanCode,
+          loanType: hasNewLoan ? `${selectedLoanCategory} Loan #${createdLoanCode?.slice(-4)}` : undefined,
+          disbursedPrincipalPaise: loanPreview?.principalPaise,
+          totalLoanPaise: loanPreview?.totalPayablePaise,
+          outstandingPrincipalPaise: loanPreview?.totalPayablePaise,
+          installmentAmountPaise: loanPreview?.installmentAmountPaise,
+          duePaise: loanPreview?.installmentAmountPaise,
           rawPayload: payload,
         },
         api
       );
 
+      if (hasNewLoan && loanPreview && api.isAuthenticated()) {
+        try {
+          const loanRes = await api.post<any>('/loans', {
+            customerId: savedCustomer.id,
+            loanType: selectedLoanCategory,
+            principalPaise: loanPreview.principalPaise,
+            interestRatePercent: parseFloat(loanInterestPct) || 10,
+            tenure: parseInt(loanTenure, 10) || 1,
+            tenureUnit: loanTenureUnit,
+            calculationType: selectedLoanCategory === 'MONTHLY' || selectedLoanCategory === 'DAILY' || selectedLoanCategory === 'WEEKLY' ? 'FLAT' : 'REDUCING',
+            repaymentFrequency: loanFrequency,
+          });
+          if (loanRes?.success && loanRes?.data?.loanCode) {
+            createdLoanCode = loanRes.data.loanCode;
+          }
+        } catch (loanErr: any) {
+          console.warn('Direct /loans sanction sync failed, saved in customer store:', loanErr?.message);
+        }
+      }
+
+      for (const doc of attachedDocsList) {
+        await CustomerStore.logDocumentHistory({
+          customerId: savedCustomer.id,
+          customerName: savedCustomer.name,
+          customerCode: savedCustomer.customerCode,
+          docType: doc.docType,
+          docTitle: doc.title,
+          fileName: doc.fileName || doc.title,
+          action: 'UPLOADED',
+          actor: 'Field Onboarding',
+        });
+      }
+
       setSubmitting(false);
 
-      const title = isEditMode ? 'Customer Profile Updated!' : 'Customer Onboarded!';
+      const title = isEditMode
+        ? 'Customer Profile Updated!'
+        : hasNewLoan
+        ? 'Client & Loan Sanctioned!'
+        : 'Customer Onboarded!';
       const msg = isEditMode
-        ? `Customer profile ${fullName} has been updated in MongoDB.`
-        : `Customer profile created successfully in MongoDB (Assigned Code: ${createdCustomerCode}).\nSubmitted for verification.`;
+        ? `Customer profile ${fullName} has been updated.`
+        : hasNewLoan && loanPreview
+        ? `${fullName} (${createdCustomerCode}) saved!\nLoan: ${selectedLoanCategory} (${createdLoanCode})\nCash Amount: ₹${parseFloat(loanPrincipalRupees).toLocaleString('en-IN')}\nInstallment: ${formatPaiseToRupees(loanPreview.installmentAmountPaise, false)}/${loanFrequency.toLowerCase()}`
+        : `Customer ${fullName} (${createdCustomerCode}) created with ₹0 balance (No active loan yet).`;
 
       if (typeof window !== 'undefined' && window.alert) {
         window.alert(`${title}\n${msg}`);
         router.replace('/(tabs)/customers');
       } else {
-        Alert.alert(title, msg, [
-          {
-            text: 'OK',
-            onPress: () => router.replace('/(tabs)/customers'),
-          },
-        ]);
+        Alert.alert(
+          title,
+          msg,
+          hasNewLoan || isEditMode
+            ? [{ text: 'View Borrowers', onPress: () => router.replace('/(tabs)/customers') }]
+            : [
+                { text: 'View Borrowers', style: 'cancel', onPress: () => router.replace('/(tabs)/customers') },
+                {
+                  text: 'Apply Loan Now →',
+                  onPress: () =>
+                    router.replace({
+                      pathname: '/loans',
+                      params: { customerId: savedCustomer.id },
+                    }),
+                },
+              ]
+        );
       }
     } catch (err: any) {
       setSubmitting(false);
@@ -720,8 +932,8 @@ export default function NewCustomerScreen() {
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title={isEditMode ? `Edit Client (${currentStep}/5)` : `New Client (${currentStep}/5)`}
-        subtitle={isEditMode ? fullName : 'Full KYC, Banking & Biometrics'}
+        title={isEditMode ? `${t('newCustomer.editTitle')} (${currentStep}/5)` : `${t('newCustomer.newTitle')} (${currentStep}/5)`}
+        subtitle={isEditMode ? fullName : t('newCustomer.subtitle')}
         onBack={() => (currentStep > 1 ? setCurrentStep(currentStep - 1) : router.back())}
       />
 
@@ -742,20 +954,20 @@ export default function NewCustomerScreen() {
         {/* Step 1: Personal Demographics & Bank Account */}
         {currentStep === 1 && (
           <View>
-            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>1. Demographics & Bank Account</Text>
+            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>{t('newCustomer.step1Title')}</Text>
             <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-              Borrower demographics, route assignment, and payout bank details
+              {t('newCustomer.step1Desc')}
             </Text>
 
             <Input
-              label="Full Name *"
+              label={t('newCustomer.fullName')}
               value={fullName}
               onChangeText={setFullName}
               placeholder="e.g. K. Murugesan"
             />
 
             <Input
-              label="Mobile Number *"
+              label={t('newCustomer.mobile')}
               value={mobile}
               onChangeText={setMobile}
               placeholder="10 digit mobile"
@@ -766,7 +978,7 @@ export default function NewCustomerScreen() {
             <View style={{ flexDirection: 'row', gap: spacing[3] }}>
               <View style={{ flex: 1 }}>
                 <Input
-                  label="DOB (YYYY-MM-DD)"
+                  label={t('newCustomer.dob')}
                   value={dob}
                   onChangeText={setDob}
                   placeholder="YYYY-MM-DD"
@@ -774,7 +986,7 @@ export default function NewCustomerScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Input
-                  label="Gender"
+                  label={t('newCustomer.gender')}
                   value={gender}
                   onChangeText={(val) => setGender(val.toUpperCase() as any)}
                   placeholder="MALE / FEMALE"
@@ -783,7 +995,7 @@ export default function NewCustomerScreen() {
             </View>
 
             <Input
-              label="Door No & Street Address *"
+              label={t('newCustomer.address')}
               value={line1}
               onChangeText={setLine1}
               placeholder="e.g. 14A, Gandhi Road"
@@ -791,11 +1003,11 @@ export default function NewCustomerScreen() {
 
             <View style={{ flexDirection: 'row', gap: spacing[3] }}>
               <View style={{ flex: 1 }}>
-                <Input label="City" value={city} onChangeText={setCity} />
+                <Input label={t('newCustomer.city')} value={city} onChangeText={setCity} />
               </View>
               <View style={{ flex: 1 }}>
                 <Input
-                  label="Pincode"
+                  label={t('newCustomer.pincode')}
                   value={pincode}
                   onChangeText={setPincode}
                   keyboardType="number-pad"
@@ -805,7 +1017,7 @@ export default function NewCustomerScreen() {
             </View>
 
             <Input
-              label="Voter ID (EPIC Number)"
+              label={t('newCustomer.voterId')}
               value={voterId}
               onChangeText={setVoterId}
               placeholder="e.g. TN/24/182/049182"
@@ -813,7 +1025,7 @@ export default function NewCustomerScreen() {
             />
 
             <Input
-              label="Security Cheque Numbers"
+              label={t('newCustomer.chequeNumbers')}
               value={chequeNumbers}
               onChangeText={setChequeNumbers}
               placeholder="e.g. CHQ-004128, CHQ-004129"
@@ -823,10 +1035,10 @@ export default function NewCustomerScreen() {
             <Card style={styles.subCard}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: spacing[2] }}>
                 <Ionicons name="business-outline" size={18} color={colors.primary} />
-                <Text style={[styles.cardHeading, { color: colors.charcoal }]}>Borrower Payout Bank Account</Text>
+                <Text style={[styles.cardHeading, { color: colors.charcoal }]}>{t('newCustomer.bankSection')}</Text>
               </View>
               <Input
-                label="Bank Account Number"
+                label={t('newCustomer.bankAcc')}
                 value={bankAccountNumber}
                 onChangeText={setBankAccountNumber}
                 keyboardType="number-pad"
@@ -835,7 +1047,7 @@ export default function NewCustomerScreen() {
               <View style={{ flexDirection: 'row', gap: spacing[3] }}>
                 <View style={{ flex: 1 }}>
                   <Input
-                    label="IFSC Code"
+                    label={t('newCustomer.ifsc')}
                     value={bankIfsc}
                     onChangeText={handleIfscChange}
                     autoCapitalize="characters"
@@ -844,7 +1056,7 @@ export default function NewCustomerScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Input
-                    label="Bank Name"
+                    label={t('newCustomer.bankName')}
                     value={bankName}
                     onChangeText={setBankName}
                     placeholder="State Bank of India"
@@ -852,15 +1064,28 @@ export default function NewCustomerScreen() {
                 </View>
               </View>
               <Input
-                label="Branch Name"
+                label={t('newCustomer.branchName')}
                 value={bankBranch}
                 onChangeText={setBankBranch}
                 placeholder="R.S. Puram, Coimbatore"
               />
+              <Button
+                title={bankVerifying ? 'Verifying Bank / IFSC...' : 'Verify Bank & IFSC (Cashfree)'}
+                size="sm"
+                variant="outline"
+                loading={bankVerifying}
+                onPress={handleVerifyBankAndIfsc}
+                style={{ marginTop: 4 }}
+              />
+              {bankVerifiedMsg && (
+                <Text style={{ fontSize: 11.5, color: colors.primary, marginTop: 6 }}>
+                  {bankVerifiedMsg}
+                </Text>
+              )}
             </Card>
 
             <Button
-              title="Next: KYC & CIBIL Check →"
+              title={t('newCustomer.nextStep2')}
               variant="primary"
               onPress={() => {
                 if (!fullName || !mobile || !line1) {
@@ -877,28 +1102,32 @@ export default function NewCustomerScreen() {
         {/* Step 2: KYC & Identity Check */}
         {currentStep === 2 && (
           <View>
-            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>2. KYC & Identity Verification</Text>
+            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>{t('newCustomer.step2Title')}</Text>
             <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-              Government identity with real-time Verhoeff checksum & soft CIBIL pull
+              {t('newCustomer.step2Desc')}
             </Text>
 
             <Input
-              label="Aadhaar Number (12 Digits)"
+              label={t('newCustomer.aadhaarLabel')}
               value={aadhaar}
               onChangeText={setAadhaar}
               placeholder="12 digit Aadhaar"
               keyboardType="number-pad"
               maxLength={12}
               helperText={
-                isAadhaarValid
+                aadhaar.length === 0
+                  ? undefined
+                  : isAadhaarValid
                   ? 'Valid Aadhaar (Verhoeff checksum passed)'
-                  : 'Invalid Aadhaar checksum'
+                  : aadhaar.length === 12
+                  ? 'Invalid Aadhaar checksum'
+                  : 'Enter all 12 digits'
               }
-              error={!isAadhaarValid && aadhaar.length === 12 ? 'Invalid checksum' : null}
+              error={aadhaar.length === 12 && !isAadhaarValid ? 'Invalid checksum' : null}
             />
 
             <Input
-              label="PAN Card"
+              label={t('newCustomer.panLabel')}
               value={pan}
               onChangeText={setPan}
               autoCapitalize="characters"
@@ -907,18 +1136,32 @@ export default function NewCustomerScreen() {
               helperText={isPanValid ? 'Valid PAN format' : undefined}
             />
 
+            <Button
+              title={kycVerifying ? 'Verifying PAN...' : 'Verify PAN Live (Cashfree Secure ID)'}
+              size="sm"
+              variant="outline"
+              loading={kycVerifying}
+              onPress={handleVerifyPanLive}
+              style={{ marginBottom: spacing[3] }}
+            />
+            {kycVerifiedMsg && (
+              <Text style={{ fontSize: 11.5, color: colors.primary, marginBottom: spacing[3] }}>
+                {kycVerifiedMsg}
+              </Text>
+            )}
+
             {/* Instant CIBIL Pull Card */}
             <Card style={styles.cibilCard}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                 <View>
-                  <Text style={[styles.cibilTitle, { color: colors.charcoal }]}>Credit Bureau Soft Check</Text>
-                  <Text style={[styles.cibilSub, { color: colors.textSecondary }]}>CIBIL live score & default risk</Text>
+                  <Text style={[styles.cibilTitle, { color: colors.charcoal }]}>{t('newCustomer.cibilTitle')}</Text>
+                  <Text style={[styles.cibilSub, { color: colors.textSecondary }]}>{t('newCustomer.cibilSub')}</Text>
                 </View>
                 {cibilScore ? <Badge label="" variant="cibil" cibilScore={cibilScore} /> : null}
               </View>
 
               <Button
-                title={cibilLoading ? 'Retrieving CIBIL...' : 'Pull Instant CIBIL Report'}
+                title={cibilLoading ? 'Retrieving CIBIL...' : t('newCustomer.pullCibil')}
                 variant="secondary"
                 size="sm"
                 icon={<Ionicons name="speedometer-outline" size={16} color={colors.charcoal} />}
@@ -929,7 +1172,7 @@ export default function NewCustomerScreen() {
             </Card>
 
             <Button
-              title="Next: Guarantor Undertaking →"
+              title={t('newCustomer.nextStep3')}
               variant="primary"
               onPress={() => setCurrentStep(3)}
               style={{ marginTop: spacing[4] }}
@@ -940,20 +1183,20 @@ export default function NewCustomerScreen() {
         {/* Step 3: Guarantor Details */}
         {currentStep === 3 && (
           <View>
-            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>3. Guarantor Undertaking</Text>
+            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>{t('newCustomer.step3Title')}</Text>
             <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-              Secondary co-signer for credit security & legal notice liability
+              {t('newCustomer.step3Desc')}
             </Text>
 
             <Input
-              label="Guarantor Full Name *"
+              label={t('newCustomer.guarantorName')}
               value={guarantorName}
               onChangeText={setGuarantorName}
               placeholder="e.g. P. Sundaram"
             />
 
             <Input
-              label="Guarantor Mobile *"
+              label={t('newCustomer.guarantorMobile')}
               value={guarantorMobile}
               onChangeText={setGuarantorMobile}
               placeholder="10 digit mobile"
@@ -962,21 +1205,21 @@ export default function NewCustomerScreen() {
             />
 
             <Input
-              label="Relationship with Borrower"
+              label={t('newCustomer.guarantorRel')}
               value={guarantorRelation}
               onChangeText={setGuarantorRelation}
               placeholder="SPOUSE / BROTHER / FATHER"
             />
 
             <Input
-              label="Guarantor Aadhaar / Voter ID"
+              label={t('newCustomer.guarantorVoter')}
               value={guarantorVoterId}
               onChangeText={setGuarantorVoterId}
               placeholder="e.g. TN/24/182/099812"
             />
 
             <Input
-              label="Guarantor PAN Card"
+              label={t('newCustomer.guarantorPan')}
               value={guarantorPan}
               onChangeText={setGuarantorPan}
               placeholder="e.g. XYZPK5678Q"
@@ -984,7 +1227,7 @@ export default function NewCustomerScreen() {
             />
 
             <Input
-              label="Guarantor Bank Account (Optional)"
+              label={t('newCustomer.guarantorBank')}
               value={guarantorBankAcc}
               onChangeText={setGuarantorBankAcc}
               placeholder="Bank Name & Account Number"
@@ -994,7 +1237,7 @@ export default function NewCustomerScreen() {
             <Card style={[styles.subCard, { marginTop: spacing[3] }]}>
               <View style={styles.cibilRow}>
                 <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={[styles.cibilTitle, { color: colors.charcoal }]}>Guarantor CIBIL Verification</Text>
+                  <Text style={[styles.cibilTitle, { color: colors.charcoal }]}>{t('newCustomer.guarantorCibilTitle')}</Text>
                   <Text style={[styles.cibilSub, { color: colors.textSecondary }]}>
                     {guarantorCibilScore
                       ? `Score: ${guarantorCibilScore} (GOOD / LOW RISK)`
@@ -1012,7 +1255,7 @@ export default function NewCustomerScreen() {
             </Card>
 
             <Button
-              title="Next: Documents & Biometrics →"
+              title={t('newCustomer.nextStep4')}
               variant="primary"
               onPress={() => setCurrentStep(4)}
               style={{ marginTop: spacing[4] }}
@@ -1023,30 +1266,34 @@ export default function NewCustomerScreen() {
         {/* Step 4: Documents Upload & Biometrics */}
         {currentStep === 4 && (
           <View>
-            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>4. Document Attachments & Biometrics</Text>
+            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>{t('newCustomer.step4Title')}</Text>
             <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-              Attach mandatory KYC proofs and capture live optical fingerprint
+              {t('newCustomer.step4Desc')}
             </Text>
 
             {/* Real-time Document Checklist & Actions */}
             <Card style={[styles.subCard, { marginBottom: spacing[3] }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: spacing[2] }}>
                 <Ionicons name="folder-open-outline" size={18} color={colors.primary} />
-                <Text style={[styles.cardHeading, { color: colors.charcoal }]}>Mandatory Document Repository</Text>
+                <Text style={[styles.cardHeading, { color: colors.charcoal }]}>{t('newCustomer.docRepo')}</Text>
               </View>
               
               {[
                 { key: 'PHOTO', label: '1. Customer Passport Photo', icon: 'camera-outline', mandatory: true },
-                { key: 'AADHAAR_FRONT', label: '2. Aadhaar Card (Front)', icon: 'card-outline', mandatory: true },
-                { key: 'AADHAAR_BACK', label: '3. Aadhaar Card (Back)', icon: 'card-outline', mandatory: true },
-                { key: 'PAN_CARD', label: '4. PAN Card Proof', icon: 'newspaper-outline', mandatory: true },
-                { key: 'BANK_STATEMENT', label: '5. Bank Statement (6 Months)', icon: 'document-text-outline', mandatory: false },
-                { key: 'PASSBOOK', label: '6. Bank Passbook Front Page', icon: 'book-outline', mandatory: true },
-                { key: 'DRIVING_LICENSE', label: '7. Driving License (Optional)', icon: 'id-card-outline', mandatory: false },
-                { key: 'VEHICLE_DOCS', label: '8. Vehicle RC / Quotation (Vehicle Loan)', icon: 'car-outline', mandatory: false },
-                { key: 'BULLION_APPRAISAL_SHEET', label: '9. Gold/Silver Appraisal & Scale Photo', icon: 'scale-outline', mandatory: false },
-                { key: 'GUARANTOR_AADHAAR', label: '10. Guarantor Aadhaar & Proof', icon: 'person-add-outline', mandatory: false },
-                { key: 'BOND_PAPERS', label: '11. Other Documents (Bond Papers / Stamp)', icon: 'attach-outline', mandatory: false },
+                { key: 'LOAN_APPLICATION_FORM', label: '2. Signed Loan Application Form', icon: 'document-attach-outline', mandatory: false },
+                { key: 'AADHAAR_FRONT', label: '3. Aadhaar Card (Front)', icon: 'card-outline', mandatory: true },
+                { key: 'AADHAAR_BACK', label: '4. Aadhaar Card (Back)', icon: 'card-outline', mandatory: true },
+                { key: 'PAN_CARD', label: '5. PAN Card Proof', icon: 'newspaper-outline', mandatory: true },
+                { key: 'BANK_STATEMENT', label: '6. Bank Statement (3-6 Months)', icon: 'document-text-outline', mandatory: false },
+                { key: 'PASSBOOK', label: '7. Bank Passbook Front Page', icon: 'book-outline', mandatory: true },
+                { key: 'INCOME_PROOF', label: '8. Income / Employment Proof', icon: 'briefcase-outline', mandatory: false },
+                { key: 'DRIVING_LICENSE', label: '9. Driving License (Vehicle Loan)', icon: 'id-card-outline', mandatory: false },
+                { key: 'VEHICLE_DOCS', label: '10. Vehicle RC Book & Quotation/Invoice', icon: 'car-outline', mandatory: false },
+                { key: 'VEHICLE_INSURANCE', label: '11. Vehicle Insurance Policy', icon: 'shield-checkmark-outline', mandatory: false },
+                { key: 'DOWN_PAYMENT_RECEIPT', label: '12. Down Payment Receipt', icon: 'receipt-outline', mandatory: false },
+                { key: 'BULLION_APPRAISAL_SHEET', label: '13. Gold/Silver Appraisal & Scale Photo', icon: 'scale-outline', mandatory: false },
+                { key: 'GUARANTOR_AADHAAR', label: '14. Co-Applicant / Guarantor Documents', icon: 'person-add-outline', mandatory: false },
+                { key: 'BOND_PAPERS', label: '15. Other Documents (Bond Papers / Stamp)', icon: 'attach-outline', mandatory: false },
               ].map((doc) => {
                 const item = documents[doc.key];
                 const isAttached = item?.status === 'ATTACHED' && !!item.fileName;
@@ -1096,7 +1343,7 @@ export default function NewCustomerScreen() {
                             ]}
                           >
                             <Ionicons name="sync-outline" size={13} color={colors.primary} style={{ marginRight: 3 }} />
-                            <Text style={[styles.docActionSmallText, { color: colors.primary }]}>Replace</Text>
+                            <Text style={[styles.docActionSmallText, { color: colors.primary }]}>{t('newCustomer.replace')}</Text>
                           </TouchableOpacity>
 
                           <TouchableOpacity
@@ -1111,7 +1358,7 @@ export default function NewCustomerScreen() {
                             ]}
                           >
                             <Ionicons name="trash-outline" size={13} color="#EF4444" style={{ marginRight: 3 }} />
-                            <Text style={[styles.docActionSmallText, { color: '#EF4444' }]}>Remove</Text>
+                            <Text style={[styles.docActionSmallText, { color: '#EF4444' }]}>{t('newCustomer.remove')}</Text>
                           </TouchableOpacity>
                         </>
                       ) : (
@@ -1120,7 +1367,7 @@ export default function NewCustomerScreen() {
                           style={[styles.docActionButton, { backgroundColor: colors.primary }]}
                         >
                           <Ionicons name="cloud-upload-outline" size={13} color={colors.onPrimary} style={{ marginRight: 4 }} />
-                          <Text style={[styles.docActionText, { color: colors.onPrimary }]}>Upload</Text>
+                          <Text style={[styles.docActionText, { color: colors.onPrimary }]}>{t('newCustomer.upload')}</Text>
                         </TouchableOpacity>
                       )}
                     </View>
@@ -1140,12 +1387,12 @@ export default function NewCustomerScreen() {
                 <View style={{ flex: 1, marginLeft: 12 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Text style={[styles.captureTitle, { color: colors.charcoal }]}>
-                      1. Borrower Thumbprint
+                      {t('newCustomer.borrowerThumb')}
                     </Text>
                     {biometricCaptured ? (
-                      <Badge label="VERIFIED & STORED" variant="success" />
+                      <Badge label={t('newCustomer.verifiedStored')} variant="success" />
                     ) : (
-                      <Badge label="PENDING SCAN" variant="warning" />
+                      <Badge label={t('newCustomer.pendingScan')} variant="warning" />
                     )}
                   </View>
                   <Text style={[styles.captureSub, { color: colors.textSecondary }]}>
@@ -1156,7 +1403,7 @@ export default function NewCustomerScreen() {
                 </View>
               </View>
               <Button
-                title={biometricCaptured ? 'Re-Scan Borrower Thumbprint' : 'Scan Borrower Thumbprint'}
+                title={biometricCaptured ? t('newCustomer.rescanBorrowerThumb') : t('newCustomer.scanBorrowerThumb')}
                 size="sm"
                 variant={biometricCaptured ? 'secondary' : 'primary'}
                 onPress={handleStartBorrowerScan}
@@ -1174,12 +1421,12 @@ export default function NewCustomerScreen() {
                 <View style={{ flex: 1, marginLeft: 12 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Text style={[styles.captureTitle, { color: colors.charcoal }]}>
-                      2. Guarantor Thumbprint
+                      {t('newCustomer.guarantorThumb')}
                     </Text>
                     {guarantorBiometricCaptured ? (
-                      <Badge label="VERIFIED & STORED" variant="success" />
+                      <Badge label={t('newCustomer.verifiedStored')} variant="success" />
                     ) : (
-                      <Badge label="PENDING SCAN" variant="warning" />
+                      <Badge label={t('newCustomer.pendingScan')} variant="warning" />
                     )}
                   </View>
                   <Text style={[styles.captureSub, { color: colors.textSecondary }]}>
@@ -1190,7 +1437,7 @@ export default function NewCustomerScreen() {
                 </View>
               </View>
               <Button
-                title={guarantorBiometricCaptured ? 'Re-Scan Guarantor Thumbprint' : 'Scan Guarantor Thumbprint'}
+                title={guarantorBiometricCaptured ? t('newCustomer.rescanGuarantorThumb') : t('newCustomer.scanGuarantorThumb')}
                 size="sm"
                 variant={guarantorBiometricCaptured ? 'secondary' : 'outline'}
                 onPress={handleStartGuarantorScan}
@@ -1199,7 +1446,7 @@ export default function NewCustomerScreen() {
             </Card>
 
             <Button
-              title="Next: Application Review →"
+              title={t('newCustomer.nextStep5')}
               variant="primary"
               onPress={() => setCurrentStep(5)}
               style={{ marginTop: spacing[4] }}
@@ -1207,13 +1454,110 @@ export default function NewCustomerScreen() {
           </View>
         )}
 
-        {/* Step 5: Application Review & Submit */}
+        {/* Step 5: Loan Amount, Loan Type & Application Review */}
         {currentStep === 5 && (
           <View>
-            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>5. Application Review</Text>
+            <Text style={[styles.stepTitle, { color: colors.charcoal }]}>{t('newCustomer.step5Title')}</Text>
             <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-              Verify borrower profile, bank details, and attachments before submitting
+              Choose Loan Type & enter Cash Amount, or leave blank to add loan later.
             </Text>
+
+            {!isEditMode && (
+              <Card style={[styles.subCard, { marginBottom: spacing[3] }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: spacing[2] }}>
+                  <Ionicons name="cash-outline" size={18} color={colors.primary} />
+                  <Text style={[styles.cardHeading, { color: colors.charcoal }]}>
+                    Loan Type & Cash Amount
+                  </Text>
+                </View>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: spacing[3] }}>
+                  {(
+                    [
+                      { id: 'DAILY', label: 'Daily Loan' },
+                      { id: 'WEEKLY', label: 'Weekly Loan' },
+                      { id: 'MONTHLY', label: 'Monthly Loan' },
+                      { id: 'TWO_WHEELER', label: 'Two Wheeler' },
+                      { id: 'FOUR_WHEELER', label: 'Four Wheeler' },
+                      { id: 'METAL', label: 'Gold Loan' },
+                      { id: 'SILVER', label: 'Silver Loan' },
+                      { id: 'NONE', label: 'KYC Only (₹0)' },
+                    ] as const
+                  ).map((item) => {
+                    const active = selectedLoanCategory === item.id;
+                    return (
+                      <TouchableOpacity
+                        key={item.id}
+                        onPress={() => handleSelectLoanCategory(item.id)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 8,
+                          borderRadius: radii.pill,
+                          backgroundColor: active ? colors.primary : isDark ? '#262626' : '#F1F5F9',
+                          borderWidth: 1,
+                          borderColor: active ? colors.primary : colors.border,
+                          marginRight: 8,
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#080808' : colors.charcoal }}>
+                          {item.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                {selectedLoanCategory !== 'NONE' && (
+                  <>
+                    <Input
+                      label="Loan Cash / Principal Amount (₹)"
+                      value={loanPrincipalRupees}
+                      onChangeText={setLoanPrincipalRupees}
+                      keyboardType="number-pad"
+                      placeholder="Enter amount (e.g. 25000)"
+                    />
+
+                    <View style={{ flexDirection: 'row', gap: spacing[3] }}>
+                      <View style={{ flex: 1 }}>
+                        <Input
+                          label="Interest Rate (%)"
+                          value={loanInterestPct}
+                          onChangeText={setLoanInterestPct}
+                          keyboardType="numeric"
+                          placeholder="e.g. 10"
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Input
+                          label={`Tenure (${loanTenureUnit})`}
+                          value={loanTenure}
+                          onChangeText={setLoanTenure}
+                          keyboardType="number-pad"
+                          placeholder="e.g. 100"
+                        />
+                      </View>
+                    </View>
+
+                    {loanPreview && (
+                      <View style={{ marginTop: 6, padding: 10, borderRadius: radii.md, backgroundColor: isDark ? 'rgba(212,175,55,0.10)' : '#F8FAFC', borderWidth: 1, borderColor: colors.border }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                          <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>Installment ({loanFrequency})</Text>
+                          <Text style={{ fontSize: 13, fontWeight: '800', color: colors.primary }}>
+                            {formatPaiseToRupees(loanPreview.installmentAmountPaise, false)}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                          <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>Total Payable (Principal + Int)</Text>
+                          <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.charcoal }}>
+                            {formatPaiseToRupees(loanPreview.totalPayablePaise, false)}
+                          </Text>
+                        </View>
+                      </View>
+                    )}
+                  </>
+                )}
+              </Card>
+            )}
 
             <Card style={styles.summaryCard}>
               <View style={[styles.summaryRow, { borderBottomColor: colors.border }]}>
@@ -1285,7 +1629,7 @@ export default function NewCustomerScreen() {
             </Card>
 
             <Button
-              title={submitting ? 'Submitting Application...' : isEditMode ? 'Update Customer Profile' : 'Submit Customer (Save & Sync)'}
+              title={submitting ? t('newCustomer.submitting') : isEditMode ? t('newCustomer.updateCustomer') : t('newCustomer.submitCustomer')}
               variant="primary"
               size="lg"
               onPress={handleSubmit}

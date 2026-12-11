@@ -146,6 +146,13 @@ export class CreateCustomerDto {
 
   @IsObject()
   @IsOptional()
+  biometrics?: Record<string, any>;
+
+  @IsOptional()
+  documents?: Array<Record<string, any>>;
+
+  @IsObject()
+  @IsOptional()
   customFields?: Record<string, any>;
 }
 
@@ -196,6 +203,13 @@ export class UpdateCustomerDto {
   @Type(() => GuarantorDto)
   @IsOptional()
   guarantor?: GuarantorDto;
+
+  @IsObject()
+  @IsOptional()
+  biometrics?: Record<string, any>;
+
+  @IsOptional()
+  documents?: Array<Record<string, any>>;
 
   @IsObject()
   @IsOptional()

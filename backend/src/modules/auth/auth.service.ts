@@ -36,13 +36,19 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const identifier = (dto.username || dto.email || '').toLowerCase().trim();
+    const digitsOnly = identifier.replace(/[^0-9]/g, '');
     if (!identifier) {
-      throw new BadRequestException('Username or email is required for login');
+      throw new BadRequestException('Username, email, or mobile is required for login');
+    }
+
+    const orClauses: any[] = [{ username: identifier }, { email: identifier }];
+    if (digitsOnly.length >= 10) {
+      orClauses.push({ mobile: { $regex: `${digitsOnly.slice(-10)}$` } });
     }
 
     const user = await this.userModel
       .findOne({
-        $or: [{ username: identifier }, { email: identifier }],
+        $or: orClauses,
         deletedAt: null,
       })
       .populate('branchId', 'name code city')

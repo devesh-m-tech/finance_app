@@ -86,6 +86,21 @@ export class BiometricProfile {
   thumbprintTemplateHash: string;
 
   @Prop({ default: '' })
+  fingerprintTemplate?: string;
+
+  @Prop({ default: '' })
+  deviceModel?: string;
+
+  @Prop({ default: 0 })
+  qualityScore?: number;
+
+  @Prop({ default: 0 })
+  minutiaeCount?: number;
+
+  @Prop({ default: false })
+  verified?: boolean;
+
+  @Prop({ default: '' })
   capturedBy: string;
 
   @Prop({ type: Date, default: null })

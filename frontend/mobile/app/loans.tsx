@@ -9,8 +9,9 @@ import {
   StyleSheet,
   Switch,
   Image,
+  Linking,
 } from 'react-native';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { Header } from '../components/Header';
@@ -18,9 +19,12 @@ import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { Badge } from '../components/Badge';
+import { ThermalPrintModal, PrintJobData } from '../components/ThermalPrintModal';
+import { EnachSetupModal, EnachScheduleConfig } from '../components/EnachSetupModal';
 import { OfflineSyncQueue } from '../db/sync-queue';
 import { useTheme } from '../features/theme/ThemeContext';
 import { useAuth } from '../features/auth/AuthContext';
+import { useLanguage } from '../features/i18n/LanguageContext';
 import { CustomerStore } from '../features/customers/customerStore';
 import { spacing, radii } from '@shared/theme/spacing';
 import { formatPaiseToRupees, parseRupeesToPaise } from '@shared/theme/typography';
@@ -34,8 +38,10 @@ import {
 
 export default function LoansScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ customerId?: string }>();
   const { colors, isDark } = useTheme();
   const { api } = useAuth();
+  const { t } = useLanguage();
 
   // Screen View Mode: 'APPLY' vs 'ACTIVE_DIRECTORY'
   const [activeTab, setActiveTab] = useState<'CALCULATOR' | 'ACTIVE_LOANS'>('CALCULATOR');
@@ -43,6 +49,7 @@ export default function LoansScreen() {
   // Form Parameters
   const [loanType, setLoanType] = useState<LoanCategory>('DAILY');
   const [principalRupees, setPrincipalRupees] = useState('20000');
+  const [printJob, setPrintJob] = useState<PrintJobData | null>(null);
   const [interestPercent, setInterestPercent] = useState('12');
   const [tenure, setTenure] = useState('100');
   const [tenureUnit, setTenureUnit] = useState<'DAYS' | 'WEEKS' | 'MONTHS'>('DAYS');
@@ -66,6 +73,7 @@ export default function LoansScreen() {
   const [goldVaultPacket, setGoldVaultPacket] = useState('');
   const [goldPhotosAttached, setGoldPhotosAttached] = useState(false);
   const [goldPhotoUri, setGoldPhotoUri] = useState<string | null>(null);
+  const [extraMetalPhotoUris, setExtraMetalPhotoUris] = useState<string[]>([]);
 
   // Silver Appraisal State - Clean real-time inputs
   const [silverItemType, setSilverItemType] = useState('');
@@ -79,11 +87,258 @@ export default function LoansScreen() {
   const [silverPhotosAttached, setSilverPhotosAttached] = useState(false);
   const [silverPhotoUri, setSilverPhotoUri] = useState<string | null>(null);
 
-  // Vehicle State - Clean real-time inputs
+  // Vehicle State - Clean real-time inputs (Two Wheeler & Four Wheeler)
   const [vehicleReg, setVehicleReg] = useState('');
   const [vehicleMake, setVehicleMake] = useState('');
   const [vehicleModel, setVehicleModel] = useState('');
   const [vehicleYear, setVehicleYear] = useState('');
+  const [vehicleRcNo, setVehicleRcNo] = useState('');
+  const [vehicleInsuranceNo, setVehicleInsuranceNo] = useState('');
+  const [vehicleQuotationRupees, setVehicleQuotationRupees] = useState('');
+  const [downPaymentRupees, setDownPaymentRupees] = useState('');
+  const [nachMandateRef, setNachMandateRef] = useState('');
+  const [rcVerifying, setRcVerifying] = useState(false);
+  const [enachLoading, setEnachLoading] = useState(false);
+  const [enachStatusMsg, setEnachStatusMsg] = useState<string | null>(null);
+  const [enachRefsByLoan, setEnachRefsByLoan] = useState<
+    Record<
+      string,
+      {
+        subId: string;
+        status: string;
+        authUrl?: string;
+        amountRupees?: number;
+        firstChargeDate?: string;
+        intervalType?: string;
+      }
+    >
+  >({});
+  const [activeEnachLoanCode, setActiveEnachLoanCode] = useState<string | null>(null);
+  const [enachModalTarget, setEnachModalTarget] = useState<{
+    mode: 'CALCULATOR' | 'EXISTING';
+    customerId?: string;
+    loanCode?: string;
+    borrowerName: string;
+    borrowerMobile: string;
+    bankSummary?: string;
+    bankAccountNumber?: string;
+    bankIfsc?: string;
+    defaultAmountRupees: number;
+    defaultFrequency: 'DAY' | 'WEEK' | 'MONTH';
+    defaultCycles: number;
+  } | null>(null);
+
+  const handleActivateEnachForExistingLoan = async (loanItem: any) => {
+    const existing = enachRefsByLoan[loanItem.loanCode];
+    const b =
+      customers.find((c) => c.id === loanItem.customerId || c.name === loanItem.customerName) ||
+      customers[0];
+
+    if (!existing?.subId) {
+      setEnachModalTarget({
+        mode: 'EXISTING',
+        customerId: b?.id,
+        loanCode: loanItem.loanCode,
+        borrowerName: b?.name || loanItem.customerName || 'Borrower',
+        borrowerMobile: b?.mobile || '9876543210',
+        bankSummary: b?.bankAccount?.accountNumber
+          ? `${b.bankAccount.bankName || 'Bank'} • A/C ${b.bankAccount.accountNumber} (${b.bankAccount.ifsc})`
+          : undefined,
+        bankAccountNumber: b?.bankAccount?.accountNumber,
+        bankIfsc: b?.bankAccount?.ifsc,
+        defaultAmountRupees: Math.max(100, Math.round((loanItem.dueTodayPaise || 50000) / 100)),
+        defaultFrequency: loanItem.type === 'DAILY' ? 'DAY' : loanItem.type === 'WEEKLY' ? 'WEEK' : 'MONTH',
+        defaultCycles: 12,
+      });
+      return;
+    }
+
+    setActiveEnachLoanCode(loanItem.loanCode);
+    try {
+      const res = await api.get<any>(`/payments/cashfree/enach-status/${existing.subId}`);
+      const payload = res?.data || res;
+      const nextStatus = payload?.status || existing.status;
+      const authUrl = payload?.authUrl || existing.authUrl;
+      setEnachRefsByLoan((prev) => ({
+        ...prev,
+        [loanItem.loanCode]: {
+          ...existing,
+          subId: existing.subId,
+          status: nextStatus,
+          authUrl,
+        },
+      }));
+      if (b) {
+        const updatedCustomer = {
+          ...b,
+          loanMeta: {
+            ...(b.loanMeta || {}),
+            nachMandateRef: existing.subId,
+            nachStatus: nextStatus,
+          },
+        };
+        await CustomerStore.updateCustomer(updatedCustomer);
+        setCustomers((prev) => prev.map((c) => (c.id === b.id ? updatedCustomer : c)));
+      }
+      const scheduleLine = existing.amountRupees
+        ? `\nAuto-Debit: ₹${existing.amountRupees} (${existing.intervalType || 'MONTH'}) from ${existing.firstChargeDate || '-'}`
+        : '';
+      const buttons: any[] = [{ text: 'OK' }];
+      if (authUrl) {
+        buttons.push({
+          text: 'Open Auth Page',
+          onPress: () => Linking.openURL(authUrl),
+        });
+      }
+      Alert.alert(
+        'Cashfree eNACH Status',
+        `Loan: ${loanItem.loanCode}\nSubscription ID: ${existing.subId}\nStatus: ${nextStatus}\nAuth: ${payload?.authorizationStatus || 'PENDING'}${scheduleLine}`,
+        buttons
+      );
+    } catch (err: any) {
+      Alert.alert('Cashfree eNACH Error', err?.message || 'Could not reach Cashfree Subscriptions API.');
+    } finally {
+      setActiveEnachLoanCode(null);
+    }
+  };
+
+  const handleActivateEnach = async () => {
+    const b = selectedCustomer || customers[0];
+    if (!b) {
+      Alert.alert('Borrower Required', 'Please select a borrower account first.');
+      return;
+    }
+    setEnachModalTarget({
+      mode: 'CALCULATOR',
+      customerId: b.id,
+      borrowerName: b.name,
+      borrowerMobile: b.mobile,
+      bankSummary: b.bankAccount?.accountNumber
+        ? `${b.bankAccount.bankName || 'Bank'} • A/C ${b.bankAccount.accountNumber} (${b.bankAccount.ifsc})`
+        : undefined,
+      bankAccountNumber: b.bankAccount?.accountNumber,
+      bankIfsc: b.bankAccount?.ifsc,
+      defaultAmountRupees: Math.max(100, Math.round((preview.installmentAmountPaise || 50000) / 100)),
+      defaultFrequency: repaymentFrequency === 'DAILY' ? 'DAY' : repaymentFrequency === 'WEEKLY' ? 'WEEK' : 'MONTH',
+      defaultCycles: Math.max(1, parseInt(tenure || '12', 10) || 12),
+    });
+  };
+
+  const handleConfirmLoanEnach = async (cfg: EnachScheduleConfig) => {
+    if (!enachModalTarget) return;
+    setEnachLoading(true);
+    try {
+      const res = await api.post<any>('/payments/cashfree/enach', {
+        customerName: enachModalTarget.borrowerName,
+        customerPhone: enachModalTarget.borrowerMobile,
+        amountRupees: cfg.amountRupees,
+        maxAmountRupees: cfg.amountRupees * 2,
+        cycles: cfg.cycles,
+        intervalType: cfg.intervalType,
+        firstChargeDate: cfg.firstChargeDate,
+        bankAccountNumber: enachModalTarget.bankAccountNumber || undefined,
+        bankIfsc: enachModalTarget.bankIfsc || undefined,
+      });
+      const payload = res?.data || res;
+      if (payload?.subscriptionId) {
+        const nextStatus = payload.status || 'INITIALIZED';
+        const authUrl = payload.authUrl;
+        setNachMandateRef(payload.subscriptionId);
+
+        const targetCust = customers.find(
+          (c) => c.id === enachModalTarget.customerId || c.name === enachModalTarget.borrowerName
+        );
+        if (targetCust) {
+          const updatedCustomer = {
+            ...targetCust,
+            loanMeta: {
+              ...(targetCust.loanMeta || {}),
+              nachMandateRef: payload.subscriptionId,
+              nachStatus: nextStatus,
+              nachAmountRupees: cfg.amountRupees,
+              nachFirstChargeDate: cfg.firstChargeDate,
+              nachIntervalType: cfg.intervalType,
+              nachCfId: payload.cfSubscriptionId ? String(payload.cfSubscriptionId) : undefined,
+            },
+          };
+          await CustomerStore.updateCustomer(updatedCustomer);
+          setCustomers((prev) => prev.map((c) => (c.id === targetCust.id ? updatedCustomer : c)));
+        }
+
+        if (enachModalTarget.mode === 'EXISTING' && enachModalTarget.loanCode) {
+          setEnachRefsByLoan((prev) => ({
+            ...prev,
+            [enachModalTarget.loanCode!]: {
+              subId: payload.subscriptionId,
+              status: nextStatus,
+              authUrl,
+              amountRupees: cfg.amountRupees,
+              firstChargeDate: cfg.firstChargeDate,
+              intervalType: cfg.intervalType,
+            },
+          }));
+        } else {
+          setEnachStatusMsg(
+            `eNACH: ₹${cfg.amountRupees} (${cfg.intervalType}) starting ${cfg.firstChargeDate} • ${payload.subscriptionId}`
+          );
+        }
+        setEnachModalTarget(null);
+        const buttons: any[] = [{ text: 'OK' }];
+        if (authUrl) {
+          buttons.push({
+            text: 'Open Mandate Auth Page',
+            onPress: () => Linking.openURL(authUrl),
+          });
+        }
+        Alert.alert(
+          'Cashfree eNACH Scheduled ✓',
+          `Auto-Debit: ₹${cfg.amountRupees} (${cfg.intervalType})\nFirst Debit: ${cfg.firstChargeDate} (${cfg.cycles} cycles)\nSubscription: ${payload.subscriptionId}\nCF ID: ${payload.cfSubscriptionId || '-'}`,
+          buttons
+        );
+      } else {
+        Alert.alert('eNACH Notice', payload?.message || 'Unable to initialize eNACH mandate.');
+      }
+    } catch (err: any) {
+      Alert.alert('Cashfree eNACH Error', err?.message || 'Could not reach Cashfree Subscriptions API.');
+    } finally {
+      setEnachLoading(false);
+    }
+  };
+
+  const handleVerifyVehicleRc = async () => {
+    if (!vehicleReg.trim()) {
+      Alert.alert('Reg Number Required', 'Please enter vehicle registration number (e.g. TN38AB1234) first.');
+      return;
+    }
+    setRcVerifying(true);
+    try {
+      const res = await api.post<any>('/kyc/verify-rc', {
+        vehicleNumber: vehicleReg.trim().toUpperCase(),
+      });
+      const payload = res?.data || res;
+      if (payload?.makerModel && !vehicleModel) setVehicleModel(payload.makerModel);
+      if (payload?.insurancePolicyNo && !vehicleInsuranceNo) setVehicleInsuranceNo(payload.insurancePolicyNo);
+      Alert.alert(
+        'Vehicle RC Verification',
+        payload?.valid
+          ? `Owner: ${payload.ownerName}\nClass: ${payload.vehicleClass}\nStatus: ${payload.rcStatus}`
+          : payload?.message || 'RC lookup completed.'
+      );
+    } catch (err: any) {
+      Alert.alert('RC Lookup Notice', err?.message || 'Could not reach Cashfree RC service.');
+    } finally {
+      setRcVerifying(false);
+    }
+  };
+
+  // Finance Charges & Schedule Dates
+  const [processingChargesRupees, setProcessingChargesRupees] = useState('0');
+  const [loanStartDate, setLoanStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [loanMaturityDate, setLoanMaturityDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 100);
+    return d.toISOString().slice(0, 10);
+  });
 
   // Business State - Clean real-time inputs
   const [businessName, setBusinessName] = useState('');
@@ -151,6 +406,20 @@ export default function LoansScreen() {
     }
   };
 
+  const handlePickExtraMetalPhoto = async () => {
+    try {
+      const libResult = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        quality: 0.8,
+      });
+      if (!libResult.canceled && libResult.assets && libResult.assets.length > 0) {
+        setExtraMetalPhotoUris((prev) => [...prev, libResult.assets[0].uri]);
+      }
+    } catch (err: any) {
+      Alert.alert('Photo Error', err?.message || 'Unable to select additional photo.');
+    }
+  };
+
   // Submission State
   const [submittedLoan, setSubmittedLoan] = useState<any | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -169,10 +438,37 @@ export default function LoansScreen() {
   const loadBorrowers = useCallback(async () => {
     const list = await CustomerStore.getCustomers(api);
     setCustomers(list);
-    if (list.length > 0 && !selectedCustomerId) {
+    const hydratedRefs: Record<
+      string,
+      {
+        subId: string;
+        status: string;
+        amountRupees?: number;
+        firstChargeDate?: string;
+        intervalType?: string;
+      }
+    > = {};
+    list.forEach((c) => {
+      if (c.loanMeta?.nachMandateRef?.startsWith('SUB_')) {
+        const key = c.loanCode || 'LN-001';
+        hydratedRefs[key] = {
+          subId: c.loanMeta.nachMandateRef,
+          status: c.loanMeta.nachStatus || 'INITIALIZED',
+          amountRupees: c.loanMeta.nachAmountRupees,
+          firstChargeDate: c.loanMeta.nachFirstChargeDate,
+          intervalType: c.loanMeta.nachIntervalType,
+        };
+      }
+    });
+    if (Object.keys(hydratedRefs).length > 0) {
+      setEnachRefsByLoan((prev) => ({ ...hydratedRefs, ...prev }));
+    }
+    if (params.customerId && list.some((c) => c.id === params.customerId)) {
+      setSelectedCustomerId(params.customerId);
+    } else if (list.length > 0 && !selectedCustomerId) {
       setSelectedCustomerId(list[0].id);
     }
-  }, [api, selectedCustomerId]);
+  }, [api, selectedCustomerId, params.customerId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -354,7 +650,7 @@ export default function LoansScreen() {
     const applicationPayload = {
       type: 'LOAN_APPLICATION',
       loanCode,
-      customerId: 'cust-1',
+      customerId: selectedCustomer?.id || 'cust-1',
       loanType,
       principalPaise: pPaise,
       interestRatePercent: parseFloat(interestPercent) || 0,
@@ -369,13 +665,16 @@ export default function LoansScreen() {
       penaltyValue: penaltyType === 'FIXED_DAILY' ? (parseFloat(penaltyValue) || 10) * 100 : parseFloat(penaltyValue) || 2,
       gracePeriodDays: parseInt(gracePeriodDays, 10) || 0,
       noGst,
+      processingChargesPaise: parseRupeesToPaise(processingChargesRupees || '0'),
+      loanStartDate,
+      loanMaturityDate,
       collateral:
         loanType === 'METAL'
-          ? { metalType: 'GOLD', netGrams: goldGrams, valuationPaise: goldValuation.totalValuationPaise, vaultPacket: goldVaultPacket }
+          ? { metalType: 'GOLD', itemType: goldItemType, karat: goldKarat, grossGrams: goldGrossWeight, stoneGrams: goldStoneWeight, netGrams: goldGrams, valuationPaise: goldValuation.totalValuationPaise, vaultPacket: goldVaultPacket, extraPhotoCount: extraMetalPhotoUris.length }
           : loanType === 'SILVER'
-          ? { metalType: 'SILVER', netGrams: silverGrams, valuationPaise: silverValuation.totalValuationPaise, vaultPacket: silverVaultPacket }
+          ? { metalType: 'SILVER', itemType: silverItemType, purity: silverPurity, grossGrams: silverGrossWeight, stoneGrams: silverStoneWeight, netGrams: silverGrams, valuationPaise: silverValuation.totalValuationPaise, vaultPacket: silverVaultPacket, extraPhotoCount: extraMetalPhotoUris.length }
           : loanType === 'TWO_WHEELER' || loanType === 'FOUR_WHEELER'
-          ? { registrationNumber: vehicleReg, make: vehicleMake, model: vehicleModel, year: vehicleYear }
+          ? { registrationNumber: vehicleReg, make: vehicleMake, model: vehicleModel, year: vehicleYear, rcBookNo: vehicleRcNo, insuranceNo: vehicleInsuranceNo, quotationPaise: parseRupeesToPaise(vehicleQuotationRupees || '0'), downPaymentPaise: parseRupeesToPaise(downPaymentRupees || '0'), nachMandateRef }
           : loanType === 'BUSINESS'
           ? { businessName, businessType }
           : loanType === 'PROPERTY'
@@ -411,6 +710,25 @@ export default function LoansScreen() {
         totalPayablePaise: preview.totalPayablePaise,
         installmentAmountPaise: preview.installmentAmountPaise,
         frequency: repaymentFrequency,
+        loanMeta: {
+          interestRatePercent: parseFloat(interestPercent) || 0,
+          tenure: parseInt(tenure, 10) || 1,
+          tenureUnit,
+          startDate: loanStartDate,
+          maturityDate: loanMaturityDate,
+          processingChargesPaise: parseRupeesToPaise(processingChargesRupees || '0'),
+          vehicleReg: vehicleReg || undefined,
+          vehicleRcNo: vehicleRcNo || undefined,
+          vehicleInsuranceNo: vehicleInsuranceNo || undefined,
+          vehicleQuotationPaise: parseRupeesToPaise(vehicleQuotationRupees || '0') || undefined,
+          downPaymentPaise: parseRupeesToPaise(downPaymentRupees || '0') || undefined,
+          nachMandateRef: nachMandateRef || undefined,
+          metalType: loanType === 'METAL' ? 'GOLD' : loanType === 'SILVER' ? 'SILVER' : undefined,
+          netGrams: loanType === 'METAL' ? goldGrams : loanType === 'SILVER' ? silverGrams : undefined,
+          karat: loanType === 'METAL' ? goldKarat : loanType === 'SILVER' ? silverPurity : undefined,
+          valuationPaise: loanType === 'METAL' ? goldValuation.totalValuationPaise : loanType === 'SILVER' ? silverValuation.totalValuationPaise : undefined,
+          vaultPacket: loanType === 'METAL' ? goldVaultPacket : loanType === 'SILVER' ? silverVaultPacket : undefined,
+        },
       });
     }
 
@@ -430,107 +748,105 @@ export default function LoansScreen() {
     });
   };
 
-  // Demo active loans for directory schedule view
-  const demoActiveLoans = [
-    {
-      loanCode: 'LN-202610-00104',
-      customerName: 'M. Murugan',
-      type: 'DAILY',
-      principalPaise: 2000000,
-      totalPayablePaise: 2240000,
-      paidPaise: 1120000,
-      dueTodayPaise: 22400,
-      status: 'ACTIVE',
-      nextDueDate: 'Today',
-      penaltyPaise: 0,
-    },
-    {
-      loanCode: 'LN-202610-00209',
-      customerName: 'P. Lakshmi',
-      type: 'WEEKLY',
-      principalPaise: 3000000,
-      totalPayablePaise: 3420000,
-      paidPaise: 1368000,
-      dueTodayPaise: 136800,
-      status: 'OVERDUE',
-      nextDueDate: 'Overdue by 3 days',
-      penaltyPaise: 3000,
-    },
-    {
-      loanCode: 'LN-202610-00312',
-      customerName: 'K. Senthil Kumar',
-      type: 'METAL',
-      principalPaise: 5000000,
-      totalPayablePaise: 5550000,
-      paidPaise: 1850000,
-      dueTodayPaise: 45833,
-      status: 'ACTIVE',
-      nextDueDate: 'In 5 days',
-      penaltyPaise: 0,
-    },
-    {
-      loanCode: 'LN-202610-00348',
-      customerName: 'A. Meenakshi',
-      type: 'SILVER',
-      principalPaise: 1000000,
-      totalPayablePaise: 1120000,
-      paidPaise: 373000,
-      dueTodayPaise: 10000,
-      status: 'ACTIVE',
-      nextDueDate: 'In 2 days',
-      penaltyPaise: 0,
-    },
-    {
-      loanCode: 'LN-202610-00418',
-      customerName: 'R. Rajesh Kannan',
-      type: 'FOUR_WHEELER',
-      principalPaise: 25000000,
-      totalPayablePaise: 30125000,
-      paidPaise: 8368000,
-      dueTodayPaise: 836800,
-      status: 'ACTIVE',
-      nextDueDate: 'In 8 days',
-      penaltyPaise: 0,
-    },
-  ];
-
   const [liveLoans, setLiveLoans] = useState<any[]>([]);
+  const [activeLegalLoan, setActiveLegalLoan] = useState<{
+    loanId?: string;
+    loanCode: string;
+    customerId?: string;
+    customerName: string;
+  } | null>(null);
+  const [noticeIssuing, setNoticeIssuing] = useState(false);
+  const [issuedNoticeCode, setIssuedNoticeCode] = useState<string | null>(null);
+
+  const handleDispatchNotice = async (docHeading: string, docBody: string, borrowerMobile?: string) => {
+    setNoticeIssuing(true);
+    let noticeCode = `NOT-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+    const backendLoanId = activeLegalLoan?.loanId;
+    const noticeTypeMap: Record<string, string> = {
+      OVERDUE_NOTICE: 'LEGAL_DEMAND_138',
+      PAWN_TICKET: 'REMINDER_7_DAYS',
+      PLEDGE_FORM: 'REMINDER_15_DAYS',
+      RELEASE_FORM: 'REMINDER_15_DAYS',
+      NOC: 'REMINDER_7_DAYS',
+      LOAN_CLOSURE: 'REMINDER_7_DAYS',
+    };
+    const mappedType = noticeTypeMap[selectedLegalDoc] || 'LEGAL_DEMAND_138';
+
+    if (backendLoanId && /^[a-f0-9]{24}$/i.test(backendLoanId) && api.isAuthenticated()) {
+      try {
+        const res = await api.post<any>('/notices/generate', {
+          loanId: backendLoanId,
+          noticeType: mappedType,
+          sentVia: 'WHATSAPP',
+        });
+        const code = (res as any)?.data?.noticeCode || (res as any)?.noticeCode;
+        if (code) noticeCode = code;
+      } catch (err) {
+        console.warn('Notice API save fallback:', err);
+      }
+    }
+
+    setIssuedNoticeCode(noticeCode);
+    setNoticeIssuing(false);
+
+    const rawPhone = (borrowerMobile || '').replace(/[^0-9]/g, '');
+    const cleanPhone = rawPhone.length === 10 ? `91${rawPhone}` : rawPhone;
+    const waText = `*SHRI AMUDHA SMALL FINANCE*\n*${docHeading}*\nRef: ${noticeCode}\n\n${docBody}\n\n_Issued officially by Shri Amudha Small Finance._`;
+    const waUrl = cleanPhone
+      ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(waText)}`
+      : `https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`;
+
+    Alert.alert(
+      'Notice / Certificate Logged ✓',
+      `Reference: ${noticeCode}\nType: ${docHeading}\nRecorded in notice register.`,
+      [
+        { text: 'OK' },
+        {
+          text: 'Send via WhatsApp',
+          onPress: () => Linking.openURL(waUrl).catch(() => Alert.alert('WhatsApp', 'Could not launch WhatsApp.')),
+        },
+      ]
+    );
+  };
 
   useFocusEffect(
     useCallback(() => {
       let mounted = true;
       (async () => {
-        try {
-          const res = await api.get<any>('/loans?limit=50');
-          if (mounted && res?.success && res?.data?.items && res.data.items.length > 0) {
-            const mappedFromApi = res.data.items.map((l: any) => ({
-              loanCode: l.loanCode,
-              customerName: l.customerId?.fullName || 'Borrower Account',
-              customerId: l.customerId?._id || l.customerId,
-              type: l.loanType,
-              principalPaise: l.principalPaise,
-              totalPayablePaise: l.totalPayablePaise,
-              paidPaise: Math.max(
-                0,
-                l.totalPayablePaise - (l.outstandingPrincipalPaise + l.outstandingInterestPaise)
-              ),
-              outstandingPaise: l.outstandingPrincipalPaise + l.outstandingInterestPaise,
-              dueTodayPaise: l.installmentAmountPaise,
-              status: l.status,
-              nextDueDate: 'Due Active',
-              penaltyPaise: 0,
-            }));
-            setLiveLoans(mappedFromApi);
-            return;
+        if (api.isAuthenticated()) {
+          try {
+            const res = await api.get<any>('/loans?limit=50');
+            if (mounted && res?.success && res?.data?.items && res.data.items.length > 0) {
+              const mappedFromApi = res.data.items.map((l: any) => ({
+                loanId: l._id || l.id,
+                loanCode: l.loanCode,
+                customerName: l.customerId?.fullName || 'Borrower Account',
+                customerId: l.customerId?._id || l.customerId,
+                type: l.loanType,
+                principalPaise: l.principalPaise,
+                totalPayablePaise: l.totalPayablePaise,
+                paidPaise: Math.max(
+                  0,
+                  l.totalPayablePaise - (l.outstandingPrincipalPaise + l.outstandingInterestPaise)
+                ),
+                outstandingPaise: l.outstandingPrincipalPaise + l.outstandingInterestPaise,
+                dueTodayPaise: l.installmentAmountPaise,
+                status: l.status,
+                nextDueDate: 'Due Active',
+                penaltyPaise: 0,
+              }));
+              setLiveLoans(mappedFromApi);
+              return;
+            }
+          } catch (err) {
+            console.warn('Live backend /loans fetch error, using local store:', err);
           }
-        } catch (err) {
-          console.warn('Live backend /loans fetch error, using local store:', err);
         }
 
         const custs = await CustomerStore.getCustomers(api);
         if (!mounted) return;
         const mapped = custs.map((c) => {
-          const totalPayable = c.totalLoanPaise || 5000000;
+          const totalPayable = c.totalLoanPaise || 0;
           const outstanding = c.outstandingPrincipalPaise || 0;
           const paid = Math.max(0, totalPayable - outstanding);
           return {
@@ -563,7 +879,7 @@ export default function LoansScreen() {
   );
 
   const filteredActiveLoans = useMemo(() => {
-    const source = liveLoans.length > 0 ? liveLoans : demoActiveLoans;
+    const source = liveLoans;
     if (!loanSearch.trim()) return source;
     const q = loanSearch.toLowerCase().trim();
     return source.filter(
@@ -573,7 +889,7 @@ export default function LoansScreen() {
         l.type.toLowerCase().includes(q) ||
         l.status.toLowerCase().includes(q)
     );
-  }, [liveLoans, demoActiveLoans, loanSearch]);
+  }, [liveLoans, loanSearch]);
 
   const categoryIcons: Record<string, keyof typeof Ionicons.glyphMap> = {
     DAILY: 'calendar-outline',
@@ -591,12 +907,12 @@ export default function LoansScreen() {
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title="Loans & Credit Engine"
-        subtitle="Daily, Weekly, Gold, Silver, Vehicles & Mortgages"
+        title={t('loans.title')}
+        subtitle={t('loans.subtitle')}
         onBack={() => router.back()}
         rightAction={
           <Button
-            title="Legal Forms"
+            title={t('loans.legalForms')}
             size="sm"
             variant="outline"
             icon={<Ionicons name="document-text-outline" size={14} color={colors.primary} />}
@@ -634,7 +950,7 @@ export default function LoansScreen() {
                 },
               ]}
             >
-              Calculator & Apply
+              {t('loans.calcTab')}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -663,7 +979,7 @@ export default function LoansScreen() {
                 },
               ]}
             >
-              Active Portfolio ({filteredActiveLoans.length})
+              {t('loans.activeTab')} ({filteredActiveLoans.length})
             </Text>
           </TouchableOpacity>
         </View>
@@ -682,16 +998,16 @@ export default function LoansScreen() {
                 label=""
                 value={loanSearch}
                 onChangeText={setLoanSearch}
-                placeholder="Search by borrower, loan ID, or type..."
+                placeholder={t('loans.searchPlaceholder')}
                 containerStyle={{ flex: 1, marginVertical: 0 }}
               />
             </View>
 
             {filteredActiveLoans.length === 0 ? (
               <Card style={{ alignItems: 'center', padding: 24 }}>
-                <Text style={{ color: colors.charcoal, fontWeight: '700', fontSize: 15 }}>No matching active loans found</Text>
-                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 4 }}>
-                  Try another name, loan code (e.g. LN-202610-00104), or category.
+                <Text style={{ color: colors.charcoal, fontWeight: '700', fontSize: 15 }}>{t('loans.noLoans')}</Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 4, textAlign: 'center' }}>
+                  No matching loans yet. Switch to New Loan Sanction to issue a new loan.
                 </Text>
               </Card>
             ) : (
@@ -722,7 +1038,7 @@ export default function LoansScreen() {
                       style={[
                         styles.progressBar,
                         {
-                          width: `${Math.min(100, Math.round((l.paidPaise / l.totalPayablePaise) * 100))}%`,
+                          width: `${l.totalPayablePaise > 0 ? Math.min(100, Math.round((l.paidPaise / l.totalPayablePaise) * 100)) : 0}%`,
                           backgroundColor: colors.success,
                         },
                       ]}
@@ -733,17 +1049,26 @@ export default function LoansScreen() {
                       Disbursed: {formatPaiseToRupees(l.principalPaise, false)}
                     </Text>
                     <Text style={{ fontSize: 11.5, color: colors.success, fontWeight: '700' }}>
-                      Repaid: {Math.round((l.paidPaise / l.totalPayablePaise) * 100)}%
+                      Repaid: {l.totalPayablePaise > 0 ? Math.round((l.paidPaise / l.totalPayablePaise) * 100) : 0}%
                     </Text>
                     <Text style={{ fontSize: 11.5, color: colors.primary, fontWeight: '800' }}>
                       Remaining: {formatPaiseToRupees(l.totalPayablePaise - l.paidPaise, false)}
                     </Text>
                   </View>
 
+                  {enachRefsByLoan[l.loanCode] && (
+                    <Text style={{ fontSize: 11, color: colors.primary, fontWeight: '600', marginBottom: 6 }}>
+                      eNACH Mandate: {enachRefsByLoan[l.loanCode].subId} ({enachRefsByLoan[l.loanCode].status})
+                      {enachRefsByLoan[l.loanCode].amountRupees
+                        ? ` • ₹${enachRefsByLoan[l.loanCode].amountRupees}/${enachRefsByLoan[l.loanCode].intervalType || 'MONTH'}`
+                        : ''}
+                    </Text>
+                  )}
+
                   {/* Quick Actions */}
                   <View style={styles.activeLoanActions}>
                     <Button
-                      title="Collect Payment"
+                      title={t('loans.collectPayment')}
                       size="sm"
                       variant="primary"
                       onPress={() =>
@@ -758,10 +1083,28 @@ export default function LoansScreen() {
                       style={{ flex: 1 }}
                     />
                     <Button
-                      title="Notice / NOC"
+                      title={
+                        enachRefsByLoan[l.loanCode] ? 'eNACH Status' : 'eNACH AutoPay'
+                      }
+                      size="sm"
+                      variant="secondary"
+                      loading={activeEnachLoanCode === l.loanCode}
+                      onPress={() => handleActivateEnachForExistingLoan(l)}
+                      style={{ flex: 1 }}
+                    />
+                    <Button
+                      title={t('loans.noticeNoc')}
                       size="sm"
                       variant="outline"
                       onPress={() => {
+                        setIssuedNoticeCode(null);
+                        setActiveLegalLoan({
+                          loanId: l.loanId,
+                          loanCode: l.loanCode,
+                          customerId: l.customerId,
+                          customerName: l.customerName,
+                        });
+                        if (l.customerId) setSelectedCustomerId(l.customerId);
                         if (l.type === 'FOUR_WHEELER') {
                           setSelectedLegalDoc('OVERDUE_NOTICE');
                         } else if (l.type === 'METAL' || l.type === 'SILVER') {
@@ -784,7 +1127,7 @@ export default function LoansScreen() {
             <View style={[styles.checkCircle, { backgroundColor: colors.successSoft }]}>
               <Ionicons name="checkmark-circle" size={48} color={colors.success} />
             </View>
-            <Text style={[styles.receiptHeader, { color: colors.charcoal }]}>LOAN SANCTION APPLICATION FILED!</Text>
+            <Text style={[styles.receiptHeader, { color: colors.charcoal }]}>{t('loans.applicationFiled')}</Text>
             <Text style={[styles.receiptNo, { color: colors.primary }]}>
               Account Ref: {submittedLoan.loanCode}
             </Text>
@@ -834,7 +1177,7 @@ export default function LoansScreen() {
 
             <View style={[styles.receiptActions, { flexDirection: 'column', gap: 10 }]}>
               <Button
-                title="Collect 1st Installment Now →"
+                title={t('loans.collectFirst')}
                 variant="primary"
                 icon={<Ionicons name="cash-outline" size={17} color={colors.onPrimary} />}
                 onPress={() => {
@@ -846,7 +1189,7 @@ export default function LoansScreen() {
               />
               <View style={{ flexDirection: 'row', gap: 8 }}>
                 <Button
-                  title="View Passbook"
+                  title={t('loans.viewPassbook')}
                   variant="outline"
                   icon={<Ionicons name="book-outline" size={16} color={colors.primary} />}
                   onPress={() => {
@@ -858,7 +1201,7 @@ export default function LoansScreen() {
                   style={{ flex: 1 }}
                 />
                 <Button
-                  title="Legal Forms"
+                  title={t('loans.legalForms')}
                   variant="outline"
                   icon={<Ionicons name="document-text-outline" size={16} color={colors.primary} />}
                   onPress={() => setLegalDocModalVisible(true)}
@@ -866,7 +1209,7 @@ export default function LoansScreen() {
                 />
               </View>
               <Button
-                title="+ Apply Another Loan"
+                title={t('loans.applyAnother')}
                 variant="secondary"
                 onPress={() => setSubmittedLoan(null)}
               />
@@ -877,7 +1220,7 @@ export default function LoansScreen() {
           <>
             {/* Borrower Selection Header Card */}
             <View style={{ marginBottom: spacing[3] }}>
-              <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>BORROWER ACCOUNT</Text>
+              <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>{t('loans.borrowerAccount')}</Text>
               <TouchableOpacity
                 onPress={() => setCustomerModalVisible(true)}
                 activeOpacity={0.8}
@@ -908,12 +1251,12 @@ export default function LoansScreen() {
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 15, fontWeight: '700', color: colors.charcoal }}>
-                      {selectedCustomer ? selectedCustomer.name : 'Choose Borrower Client...'}
+                      {selectedCustomer ? selectedCustomer.name : t('loans.chooseBorrower')}
                     </Text>
                     <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }} numberOfLines={1}>
                       {selectedCustomer
                         ? `${selectedCustomer.id} • ${selectedCustomer.phone} • ${selectedCustomer.address}`
-                        : 'Tap here to attach this loan application to an active customer'}
+                        : t('loans.chooseBorrowerSub')}
                     </Text>
                   </View>
                 </View>
@@ -926,14 +1269,14 @@ export default function LoansScreen() {
                   }}
                 >
                   <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
-                    {selectedCustomer ? 'Change ▾' : 'Select ▾'}
+                    {selectedCustomer ? `${t('collect.changeBtn')} ▾` : 'Select ▾'}
                   </Text>
                 </View>
               </TouchableOpacity>
             </View>
 
             {/* Product Category Selector Tabs */}
-            <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>SELECT PRODUCT CATEGORY</Text>
+            <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>{t('loans.selectCategory')}</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.productTabsRow}>
               {[
                 { id: 'DAILY', label: 'Daily Micro' },
@@ -981,11 +1324,11 @@ export default function LoansScreen() {
             <Card variant="hero" style={styles.previewCard}>
               <View style={styles.cardChipContainer}>
                 <View style={styles.goldChip} />
-                <Text style={styles.maskedCardNumber}>CALCULATOR ENGINE</Text>
+                <Text style={styles.maskedCardNumber}>{t('loans.calcEngine')}</Text>
               </View>
 
               <Text style={[styles.previewCaption, { color: '#A1A1A6', marginTop: spacing[3] }]}>
-                ESTIMATED {repaymentFrequency} INSTALLMENT
+                {t('loans.estimated')} {repaymentFrequency} {t('loans.installment')}
               </Text>
               <Text style={[styles.previewHeroFigure, { color: '#FFFFFF' }]}>
                 {formatPaiseToRupees(preview.installmentAmountPaise, false)}
@@ -996,19 +1339,19 @@ export default function LoansScreen() {
 
               <View style={[styles.breakdownRow, { borderTopColor: 'rgba(255, 255, 255, 0.12)' }]}>
                 <View>
-                  <Text style={[styles.breakdownLabel, { color: '#A1A1A6' }]}>Principal</Text>
+                  <Text style={[styles.breakdownLabel, { color: '#A1A1A6' }]}>{t('loans.principal')}</Text>
                   <Text style={[styles.breakdownVal, { color: '#FFFFFF' }]}>
                     {formatPaiseToRupees(preview.principalPaise, false)}
                   </Text>
                 </View>
                 <View>
-                  <Text style={[styles.breakdownLabel, { color: '#A1A1A6' }]}>Total Interest</Text>
+                  <Text style={[styles.breakdownLabel, { color: '#A1A1A6' }]}>{t('loans.totalInterest')}</Text>
                   <Text style={[styles.breakdownVal, { color: '#6EA8FF' }]}>
                     {formatPaiseToRupees(preview.totalInterestPaise, false)}
                   </Text>
                 </View>
                 <View>
-                  <Text style={[styles.breakdownLabel, { color: '#A1A1A6' }]}>Total Payable</Text>
+                  <Text style={[styles.breakdownLabel, { color: '#A1A1A6' }]}>{t('loans.totalPayable')}</Text>
                   <Text style={[styles.breakdownVal, { color: '#FFFFFF' }]}>
                     {formatPaiseToRupees(preview.totalPayablePaise, false)}
                   </Text>
@@ -1018,7 +1361,7 @@ export default function LoansScreen() {
 
             {/* Core Financial Inputs */}
             <Input
-              label="Loan Principal Amount (₹)"
+              label={t('loans.principalInput')}
               value={principalRupees}
               onChangeText={setPrincipalRupees}
               keyboardType="number-pad"
@@ -1027,7 +1370,7 @@ export default function LoansScreen() {
             <View style={{ flexDirection: 'row', gap: spacing[3] }}>
               <View style={{ flex: 1 }}>
                 <Input
-                  label={`Tenure (${tenureUnit})`}
+                  label={`${t('loans.tenureLabel')} (${tenureUnit})`}
                   value={tenure}
                   onChangeText={setTenure}
                   keyboardType="number-pad"
@@ -1035,7 +1378,7 @@ export default function LoansScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Input
-                  label="Interest Rate (% p.a.)"
+                  label={t('loans.interestRateLabel')}
                   value={interestPercent}
                   onChangeText={setInterestPercent}
                   keyboardType="numeric"
@@ -1076,11 +1419,11 @@ export default function LoansScreen() {
               </View>
             )}
 
-            {/* Vehicle Collateral for Two Wheeler & Four Wheeler */}
+            {/* Vehicle Collateral & Finance Docs for Two Wheeler & Four Wheeler */}
             {(loanType === 'TWO_WHEELER' || loanType === 'FOUR_WHEELER') && (
               <Card style={{ marginVertical: spacing[2] }}>
                 <Text style={[styles.collateralTitle, { color: colors.charcoal }]}>
-                  {loanType === 'FOUR_WHEELER' ? 'Four Wheeler Hypothecation' : 'Two Wheeler Hypothecation'}
+                  {loanType === 'FOUR_WHEELER' ? 'Four Wheeler Hypothecation & Docs' : 'Two Wheeler Hypothecation & Docs'}
                 </Text>
                 <Input
                   label="Registration Number *"
@@ -1089,22 +1432,59 @@ export default function LoansScreen() {
                   autoCapitalize="characters"
                   placeholder="e.g. TN 38 AB 1234"
                 />
+                <Button
+                  title={rcVerifying ? 'Checking Vehicle RC...' : 'Verify Vehicle RC (Cashfree Secure ID)'}
+                  size="sm"
+                  variant="outline"
+                  loading={rcVerifying}
+                  onPress={handleVerifyVehicleRc}
+                  style={{ marginBottom: spacing[2] }}
+                />
                 <View style={{ flexDirection: 'row', gap: spacing[3] }}>
                   <View style={{ flex: 1 }}>
-                    <Input label="Make" value={vehicleMake} onChangeText={setVehicleMake} />
+                    <Input label="Make" value={vehicleMake} onChangeText={setVehicleMake} placeholder="e.g. Honda" />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Input label="Model" value={vehicleModel} onChangeText={setVehicleModel} />
+                    <Input label="Model" value={vehicleModel} onChangeText={setVehicleModel} placeholder="e.g. Activa 6G" />
                   </View>
                 </View>
                 <View style={{ flexDirection: 'row', gap: spacing[3], marginTop: spacing[2] }}>
                   <View style={{ flex: 1 }}>
-                    <Input label="Manufacturing Year" value={vehicleYear} onChangeText={setVehicleYear} keyboardType="number-pad" />
+                    <Input label="Manufacturing Year" value={vehicleYear} onChangeText={setVehicleYear} keyboardType="number-pad" placeholder="e.g. 2024" />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Input label="RC Book / Policy No" value="RC-VERIFIED-TN38" editable={false} />
+                    <Input label="RC Book Number" value={vehicleRcNo} onChangeText={setVehicleRcNo} autoCapitalize="characters" placeholder="e.g. RC-TN38-9921" />
                   </View>
                 </View>
+                <View style={{ flexDirection: 'row', gap: spacing[3], marginTop: spacing[2] }}>
+                  <View style={{ flex: 1 }}>
+                    <Input label="Quotation / Invoice (₹)" value={vehicleQuotationRupees} onChangeText={setVehicleQuotationRupees} keyboardType="numeric" placeholder="e.g. 95000" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Input label="Down Payment Receipt (₹)" value={downPaymentRupees} onChangeText={setDownPaymentRupees} keyboardType="numeric" placeholder="e.g. 20000" />
+                  </View>
+                </View>
+                <View style={{ flexDirection: 'row', gap: spacing[3], marginTop: spacing[2] }}>
+                  <View style={{ flex: 1 }}>
+                    <Input label="Vehicle Insurance Policy No" value={vehicleInsuranceNo} onChangeText={setVehicleInsuranceNo} autoCapitalize="characters" placeholder="e.g. POL-2026-881" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Input label="NACH / ECS Mandate Ref" value={nachMandateRef} onChangeText={setNachMandateRef} autoCapitalize="characters" placeholder="e.g. UMRN-99201" />
+                  </View>
+                </View>
+                <Button
+                  title={enachLoading ? 'Activating eNACH Mandate...' : 'Activate Cashfree eNACH AutoPay'}
+                  size="sm"
+                  variant="outline"
+                  loading={enachLoading}
+                  onPress={handleActivateEnach}
+                  style={{ marginTop: spacing[2] }}
+                />
+                {enachStatusMsg && (
+                  <Text style={{ fontSize: 11.5, color: colors.primary, marginTop: 6 }}>
+                    {enachStatusMsg}
+                  </Text>
+                )}
               </Card>
             )}
 
@@ -1177,6 +1557,23 @@ export default function LoansScreen() {
                       </Text>
                     </TouchableOpacity>
                   </View>
+
+                  {/* Additional Gold Photos (Optional) */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }}>
+                    <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>
+                      Additional Gold Photos ({extraMetalPhotoUris.length} optional)
+                    </Text>
+                    <TouchableOpacity onPress={handlePickExtraMetalPhoto} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.primary }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>+ Add Photo</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {extraMetalPhotoUris.length > 0 && (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+                      {extraMetalPhotoUris.map((uri, idx) => (
+                        <Image key={`${uri}-${idx}`} source={{ uri }} style={{ width: 40, height: 40, borderRadius: 6, marginRight: 6, borderWidth: 1, borderColor: colors.primary }} />
+                      ))}
+                    </ScrollView>
+                  )}
                 </View>
               </Card>
             )}
@@ -1250,14 +1647,56 @@ export default function LoansScreen() {
                       </Text>
                     </TouchableOpacity>
                   </View>
+
+                  {/* Additional Silver Photos (Optional) */}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, paddingTop: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }}>
+                    <Text style={{ fontSize: 11.5, color: colors.textSecondary }}>
+                      Additional Silver Photos ({extraMetalPhotoUris.length} optional)
+                    </Text>
+                    <TouchableOpacity onPress={handlePickExtraMetalPhoto} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.primary }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>+ Add Photo</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </Card>
             )}
 
+            {/* Finance Charges & Schedule Dates */}
+            <Card style={{ marginVertical: spacing[2] }}>
+              <Text style={[styles.collateralTitle, { color: colors.charcoal }]}>
+                Finance Dates & Processing Charges
+              </Text>
+              <Input
+                label="Processing / Other Charges (₹)"
+                value={processingChargesRupees}
+                onChangeText={setProcessingChargesRupees}
+                keyboardType="numeric"
+                placeholder="e.g. 500"
+              />
+              <View style={{ flexDirection: 'row', gap: spacing[3] }}>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    label="Loan Start Date"
+                    value={loanStartDate}
+                    onChangeText={setLoanStartDate}
+                    placeholder="YYYY-MM-DD"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    label="Maturity / Due Date"
+                    value={loanMaturityDate}
+                    onChangeText={setLoanMaturityDate}
+                    placeholder="YYYY-MM-DD"
+                  />
+                </View>
+              </View>
+            </Card>
+
             {/* Customized Penalty Box & No GST Box */}
             <Card style={{ marginVertical: spacing[2] }}>
               <Text style={[styles.collateralTitle, { color: colors.charcoal }]}>
-                Penalty Box & GST Settings
+                {t('loans.penaltyBox')}
               </Text>
               
               <View style={{ flexDirection: 'row', gap: 6, marginVertical: 6 }}>
@@ -1272,7 +1711,7 @@ export default function LoansScreen() {
                   onPress={() => setPenaltyType('FIXED_DAILY')}
                 >
                   <Text style={{ fontSize: 12, fontWeight: '700', color: penaltyType === 'FIXED_DAILY' ? colors.onPrimary : colors.charcoal }}>
-                    Fixed Daily Penalty
+                    {t('loans.fixedDailyPenalty')}
                   </Text>
                 </TouchableOpacity>
 
@@ -1287,7 +1726,7 @@ export default function LoansScreen() {
                   onPress={() => setPenaltyType('PERCENTAGE_MONTHLY')}
                 >
                   <Text style={{ fontSize: 12, fontWeight: '700', color: penaltyType === 'PERCENTAGE_MONTHLY' ? colors.onPrimary : colors.charcoal }}>
-                    Monthly % Penalty
+                    {t('loans.monthlyPctPenalty')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -1303,7 +1742,7 @@ export default function LoansScreen() {
                 </View>
                 <View style={{ flex: 1 }}>
                   <Input
-                    label="Grace Period (Days)"
+                    label={t('loans.gracePeriod')}
                     value={gracePeriodDays}
                     onChangeText={setGracePeriodDays}
                     keyboardType="number-pad"
@@ -1314,7 +1753,7 @@ export default function LoansScreen() {
               {/* No GST Box Switch */}
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing[2], paddingTop: spacing[2], borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border }}>
                 <View>
-                  <Text style={{ fontSize: 13, fontWeight: '700', color: colors.charcoal }}>No GST Box (Exempted)</Text>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: colors.charcoal }}>{t('loans.noGstExempt')}</Text>
                   <Text style={{ fontSize: 11.5, color: colors.textSecondary, marginTop: 1 }}>
                     {noGst ? 'Zero GST applied on micro finance credit facility' : 'Standard GST applicable'}
                   </Text>
@@ -1336,7 +1775,7 @@ export default function LoansScreen() {
             )}
 
             <Button
-              title="Apply & File Loan Sanction"
+              title={t('loans.applySanction')}
               variant="primary"
               size="lg"
               onPress={handleApply}
@@ -1356,7 +1795,7 @@ export default function LoansScreen() {
         <View style={styles.modalOverlay}>
           <View style={[styles.modalCard, { backgroundColor: colors.surface }]}>
             <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: colors.charcoal }]}>Legal Documentation Suite</Text>
+              <Text style={[styles.modalTitle, { color: colors.charcoal }]}>{t('loans.legalSuite')}</Text>
               <TouchableOpacity onPress={() => setLegalDocModalVisible(false)}>
                 <Ionicons name="close" size={24} color={colors.charcoal} />
               </TouchableOpacity>
@@ -1396,25 +1835,138 @@ export default function LoansScreen() {
               ))}
             </ScrollView>
 
-            <View style={[styles.docPreviewPaper, { borderColor: colors.border, backgroundColor: colors.surfaceMuted }]}>
-              <Text style={[styles.docInnerTitle, { color: colors.charcoal }]}>
-                SHRI AMUDHA SMALL FINANCE — {selectedLegalDoc.replace('_', ' ')}
-              </Text>
-              <Text style={[styles.docInnerBody, { color: colors.textSecondary }]}>
-                This official legal document confirms the loan sanction, repayment waterfall schedule, statutory interest rate, and recovery terms under the micro-lending policy of Shri Amudha Small Finance.
-              </Text>
-            </View>
+            {(() => {
+              const b = selectedCustomer || customers[0];
+              const borrowerLabel = b ? `${b.name} (${b.customerCode}, ${b.mobile})` : 'Registered Borrower';
+              const principalStr = `₹${(parseFloat(principalRupees || '20000') || 0).toLocaleString('en-IN')}`;
+              const emiStr = formatPaiseToRupees(preview.installmentAmountPaise, false);
 
-            <Button
-              title="Download & Print PDF"
-              variant="primary"
-              icon={<Ionicons name="download-outline" size={16} color={colors.onPrimary} />}
-              onPress={() => {
-                Alert.alert('PDF Exported', `${selectedLegalDoc} PDF compiled successfully.`);
-                setLegalDocModalVisible(false);
-              }}
-              style={{ marginTop: spacing[3] }}
-            />
+              const legalContentMap: Record<string, { heading: string; body: string; rows: Array<{ label: string; value: string; bold?: boolean }> }> = {
+                AGREEMENT: {
+                  heading: 'SANCTIONED LOAN AGREEMENT',
+                  body: `This Loan Agreement executed on ${loanStartDate} binds ${borrowerLabel} to repay ${principalStr} (${loanType} facility @ ${interestPercent}% p.a., ${tenure} ${tenureUnit}) with processing charges ₹${processingChargesRupees || '0'} maturing on ${loanMaturityDate}.`,
+                  rows: [
+                    { label: 'Borrower', value: b?.name || 'Registered Client', bold: true },
+                    { label: 'Sanction Principal', value: principalStr },
+                    { label: 'Interest & Tenure', value: `${interestPercent}% p.a. • ${tenure} ${tenureUnit}` },
+                    { label: 'Installment', value: `${emiStr} (${repaymentFrequency})`, bold: true },
+                    { label: 'Start / Maturity', value: `${loanStartDate} to ${loanMaturityDate}` },
+                  ],
+                },
+                PAWN_TICKET: {
+                  heading: 'GOLD / SILVER PAWN TICKET',
+                  body: `Issued to ${borrowerLabel} against pledged bullion: ${loanType === 'SILVER' ? (silverItemType || 'Silver Ornaments') : (goldItemType || 'Gold Ornaments')}, Purity: ${loanType === 'SILVER' ? silverPurity : goldKarat}, Net Weight: ${loanType === 'SILVER' ? (silverGrams || '0') : (goldGrams || '0')}g, Valuation: ${formatPaiseToRupees(loanType === 'SILVER' ? silverValuation.totalValuationPaise : goldValuation.totalValuationPaise, false)}.`,
+                  rows: [
+                    { label: 'Pledger', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Ornaments', value: loanType === 'SILVER' ? (silverItemType || 'Silver Items') : (goldItemType || 'Gold Ornaments') },
+                    { label: 'Net Wt & Purity', value: `${loanType === 'SILVER' ? (silverGrams || '0') : (goldGrams || '0')}g • ${loanType === 'SILVER' ? silverPurity : goldKarat}` },
+                    { label: 'Vault Packet', value: (loanType === 'SILVER' ? silverVaultPacket : goldVaultPacket) || 'VAULT-01', bold: true },
+                  ],
+                },
+                PLEDGE_FORM: {
+                  heading: 'BULLION PLEDGE UNDERTAKING',
+                  body: `Borrower confirms sole ownership of pledged jewellery (${loanType === 'SILVER' ? (silverItemType || 'Silver Ornaments') : (goldItemType || 'Gold Ornaments')}) stored in sealed packet ${(loanType === 'SILVER' ? silverVaultPacket : goldVaultPacket) || 'VAULT-01'} under statutory LTV ceiling.`,
+                  rows: [
+                    { label: 'Pledger Name', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Gross / Stone / Net', value: `${loanType === 'SILVER' ? (silverGrossWeight || '0') : (goldGrossWeight || '0')}g / ${loanType === 'SILVER' ? (silverStoneWeight || '0') : (goldStoneWeight || '0')}g / ${loanType === 'SILVER' ? (silverGrams || '0') : (goldGrams || '0')}g` },
+                    { label: 'Loan Sanctioned', value: principalStr, bold: true },
+                  ],
+                },
+                RELEASE_FORM: {
+                  heading: 'GOLD / SILVER RELEASE RECEIPT',
+                  body: `Certifies full settlement of loan dues for ${borrowerLabel} and safe release of vault packet ${(loanType === 'SILVER' ? silverVaultPacket : goldVaultPacket) || 'VAULT-01'} upon borrower thumbprint verification.`,
+                  rows: [
+                    { label: 'Borrower', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Vault Packet Released', value: (loanType === 'SILVER' ? silverVaultPacket : goldVaultPacket) || 'VAULT-01' },
+                    { label: 'Release Status', value: 'CLEARED & RELEASED', bold: true },
+                  ],
+                },
+                NOC: {
+                  heading: 'NO OBJECTION CERTIFICATE (NOC)',
+                  body: `Shri Amudha Small Finance certifies zero pending liability on ${loanType} account for ${borrowerLabel}. Hypothecation/pledge lien on ${vehicleReg || (loanType === 'METAL' ? 'Gold Collateral' : 'Loan Account')} stands released.`,
+                  rows: [
+                    { label: 'Borrower', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Account / Reg', value: vehicleReg || b?.loanCode || 'N/A' },
+                    { label: 'Clearance Status', value: 'FULL & FINAL NOC', bold: true },
+                  ],
+                },
+                OVERDUE_NOTICE: {
+                  heading: `${loanType.replace('_', ' ')} — OVERDUE DEMAND NOTICE`,
+                  body: `STATUTORY DEMAND NOTICE to ${borrowerLabel} (Guarantor: ${b?.guarantor?.fullName || 'N/A'}): Installment overdue beyond ${gracePeriodDays} grace days. Daily/Monthly penalty (${penaltyValue}${penaltyType === 'FIXED_DAILY' ? '/day' : '%/mo'}) applies. Settle immediately to prevent legal action.`,
+                  rows: [
+                    { label: 'Defaulter', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Guarantor Liable', value: b?.guarantor?.fullName || 'Co-Signer' },
+                    { label: 'Outstanding / Due', value: formatPaiseToRupees(b?.outstandingPrincipalPaise || preview.totalPayablePaise, false), bold: true },
+                    { label: 'Grace & Penalty', value: `${gracePeriodDays}d • ${penaltyType === 'FIXED_DAILY' ? `₹${penaltyValue}/day` : `${penaltyValue}%/mo`}` },
+                  ],
+                },
+                NACH_MANDATE: {
+                  heading: 'NACH / ECS AUTO-DEBIT MANDATE',
+                  body: `Authorizes NACH/ECS debit up to ${emiStr} per ${repaymentFrequency.toLowerCase()} cycle from ${b?.bankAccount?.bankName || 'Borrower Bank'} (A/C: ${b?.bankAccount?.accountNumber || 'XXXX'}, IFSC: ${b?.bankAccount?.ifsc || '-'}) • Ref: ${nachMandateRef || 'UMRN-PENDING'}.`,
+                  rows: [
+                    { label: 'Account Holder', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Bank & IFSC', value: `${b?.bankAccount?.bankName || 'Bank'} • ${b?.bankAccount?.ifsc || '-'}` },
+                    { label: 'UMRN / Mandate Ref', value: nachMandateRef || 'UMRN-PENDING', bold: true },
+                    { label: 'Max Debit Amt', value: emiStr },
+                  ],
+                },
+                LOAN_CLOSURE: {
+                  heading: 'FINAL LOAN CLOSURE CERTIFICATE',
+                  body: `Confirms full repayment of principal, interest, and charges by ${borrowerLabel} for ${loanType} facility (${vehicleReg ? `Vehicle ${vehicleReg}, RC ${vehicleRcNo || '-'}` : `Code ${b?.loanCode || 'N/A'}`}). Original bond/RC papers returned.`,
+                  rows: [
+                    { label: 'Borrower', value: b?.name || 'Borrower', bold: true },
+                    { label: 'Loan Category', value: loanType },
+                    { label: 'Closure Status', value: 'CLOSED — ZERO BALANCE', bold: true },
+                  ],
+                },
+              };
+
+              const activeDoc = legalContentMap[selectedLegalDoc] || legalContentMap.AGREEMENT;
+
+              return (
+                <>
+                  <View style={[styles.docPreviewPaper, { borderColor: colors.border, backgroundColor: colors.surfaceMuted }]}>
+                    <Text style={[styles.docInnerTitle, { color: colors.charcoal }]}>
+                      SHRI AMUDHA SMALL FINANCE — {activeDoc.heading}
+                    </Text>
+                    <Text style={[styles.docInnerBody, { color: colors.textSecondary }]}>
+                      {activeDoc.body}
+                    </Text>
+                  </View>
+
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: spacing[3] }}>
+                    <Button
+                      title={noticeIssuing ? 'Logging...' : 'Log & Send Notice'}
+                      variant="secondary"
+                      loading={noticeIssuing}
+                      icon={<Ionicons name="logo-whatsapp" size={16} color={colors.charcoal} />}
+                      onPress={() => handleDispatchNotice(activeDoc.heading, activeDoc.body, b?.mobile)}
+                      style={{ flex: 1 }}
+                    />
+                    <Button
+                      title="Download & Print PDF"
+                      variant="primary"
+                      icon={<Ionicons name="print-outline" size={16} color={colors.onPrimary} />}
+                      onPress={() => {
+                        setLegalDocModalVisible(false);
+                        setPrintJob({
+                          title: activeDoc.heading,
+                          subtitle: 'Official Legal Instrument',
+                          referenceNo: issuedNoticeCode || `DOC-${Date.now().toString().slice(-6)}`,
+                          dateText: new Date().toLocaleDateString('en-IN'),
+                          highlightLabel: 'SANCTION PRINCIPAL',
+                          highlightAmount: principalStr,
+                          printerType: 'PDF',
+                          rows: activeDoc.rows,
+                          footerNote: 'LEGAL PDF PRINTED',
+                        });
+                      }}
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                </>
+              );
+            })()}
           </View>
         </View>
       </Modal>
@@ -1489,6 +2041,27 @@ export default function LoansScreen() {
           </View>
         </View>
       </Modal>
+
+      <ThermalPrintModal
+        visible={!!printJob}
+        job={printJob}
+        onClose={() => setPrintJob(null)}
+      />
+
+      {enachModalTarget && (
+        <EnachSetupModal
+          visible={!!enachModalTarget}
+          borrowerName={enachModalTarget.borrowerName}
+          borrowerMobile={enachModalTarget.borrowerMobile}
+          bankSummary={enachModalTarget.bankSummary}
+          defaultAmountRupees={enachModalTarget.defaultAmountRupees}
+          defaultFrequency={enachModalTarget.defaultFrequency}
+          defaultCycles={enachModalTarget.defaultCycles}
+          loading={enachLoading}
+          onClose={() => setEnachModalTarget(null)}
+          onConfirm={handleConfirmLoanEnach}
+        />
+      )}
     </View>
   );
 }

@@ -8,6 +8,8 @@ import {
   Alert,
   Modal,
   Switch,
+  Linking,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,13 +22,26 @@ import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { Badge } from '../components/Badge';
 import { spacing, radii } from '@shared/theme/spacing';
-import { getLanguage, setLanguage, SupportedLanguage } from '@shared/i18n';
+import { SupportedLanguage } from '@shared/i18n';
+import { useLanguage } from '../features/i18n/LanguageContext';
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, permissions, restrictions, logout, api, isBiometricEnabled, setBiometricEnabled } = useAuth();
+  const {
+    user,
+    permissions,
+    restrictions,
+    logout,
+    api,
+    isBiometricEnabled,
+    setBiometricEnabled,
+    registerLocalSalesperson,
+    listLocalSalespersons,
+    updateLocalSalespersonStatus,
+    updateLocalSalespersonPassword,
+  } = useAuth();
   const { mode, setThemeMode, colors, isDark } = useTheme();
-  const [lang, setLang] = useState<SupportedLanguage>(getLanguage());
+  const { language: lang, setAppLanguage, t } = useLanguage();
 
   const handleToggleBiometric = async (value: boolean) => {
     if (value) {
@@ -56,34 +71,95 @@ export default function ProfileScreen() {
   // Salesperson Management State (Super Admin)
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
-  const [salespersons, setSalespersons] = useState([
-    { id: '1', name: 'Muthuvel K.', email: 'muthuvel@shriamudha.com', mobile: '98421-55019', isActive: true },
-    { id: '2', name: 'Senthil Nathan P.', email: 'senthil@shriamudha.com', mobile: '98432-88192', isActive: true },
-    { id: '3', name: 'Venkatesh R.', email: 'venkatesh@shriamudha.com', mobile: '98425-44102', isActive: true },
-    { id: '4', name: 'Anandhan M.', email: 'anandhan@shriamudha.com', mobile: '98423-11928', isActive: false },
-  ]);
+  interface SalespersonRow {
+    id: string;
+    username: string;
+    name: string;
+    email: string;
+    mobile: string;
+    isActive: boolean;
+    password?: string;
+    pin?: string;
+  }
 
-  // Fetch live salespersons from backend API for Super Admin
+  const [salespersons, setSalespersons] = useState<SalespersonRow[]>([]);
+
+  const buildSalespersonSms = (name: string, username: string, password: string, pin?: string) =>
+    `SHRI AMUDHA FINANCE: Vanakkam ${name}! Your Staff Login is ready.\nLogin ID: ${username}\nPassword: ${password}${pin ? `\nPIN: ${pin}` : ''}\nOpen app -> Enter ID & Password to start fresh.`;
+
+  const launchNormalSms = async (mobile: string, smsBody: string) => {
+    const digits = mobile.replace(/\D/g, '').slice(-10);
+    if (digits.length < 10) {
+      Alert.alert('Invalid Mobile', 'Valid 10-digit mobile number is required to send SMS.');
+      return false;
+    }
+    const sep = Platform.OS === 'ios' ? '&' : '?';
+    const primaryUrl = `sms:+91${digits}${sep}body=${encodeURIComponent(smsBody)}`;
+    const fallbackUrl = `sms:${digits}${sep}body=${encodeURIComponent(smsBody)}`;
+    try {
+      const canPrimary = await Linking.canOpenURL(primaryUrl);
+      await Linking.openURL(canPrimary ? primaryUrl : fallbackUrl);
+      return true;
+    } catch (err) {
+      console.warn('Native SMS app launch failed:', err);
+      return false;
+    }
+  };
+
+  // Load local created staff + sync live salespersons from backend API for Super Admin
   React.useEffect(() => {
     let mounted = true;
     const fetchSalespersons = async () => {
+      const localList = await listLocalSalespersons();
+      const mappedLocal: SalespersonRow[] = localList.map((l) => ({
+        id: l.id,
+        username: l.username,
+        name: l.fullName,
+        email: l.email,
+        mobile: l.mobile,
+        isActive: l.isActive,
+        password: l.password,
+        pin: l.pin,
+      }));
+
+      let remoteRows: SalespersonRow[] = [];
       if (isSuperAdmin && api.isAuthenticated()) {
         try {
           const res = await api.get<any>('/users/salespersons');
-          if (mounted && res?.success && res?.data?.items && res.data.items.length > 0) {
-            setSalespersons(
-              res.data.items.map((u: any) => ({
+          const apiList = res?.data?.salespersons || res?.data?.items || [];
+          if (res?.success && Array.isArray(apiList) && apiList.length > 0) {
+            remoteRows = apiList.map((u: any) => {
+              const uname = u.username || u.email?.split('@')[0] || 'staff';
+              const matchingLocal = mappedLocal.find(
+                (l) => l.id === (u._id || u.id) || l.username === uname
+              );
+              return {
                 id: u._id || u.id,
-                name: u.fullName || u.username,
-                email: u.email || `${u.username}@shriamudha.com`,
-                mobile: u.mobile || '98421-00000',
+                username: uname,
+                name: u.fullName || uname,
+                email: u.email || '',
+                mobile: u.mobile || '',
                 isActive: u.isActive !== false,
-              }))
-            );
+                password: matchingLocal?.password,
+                pin: matchingLocal?.pin,
+              };
+            });
           }
         } catch (err) {
           console.warn('Live /users/salespersons fetch error:', err);
         }
+      }
+
+      if (!mounted) return;
+      const mergedMap = new Map<string, SalespersonRow>();
+      for (const item of [...mappedLocal, ...remoteRows]) {
+        const key = (item.username || item.id).toLowerCase();
+        if (!mergedMap.has(key)) {
+          mergedMap.set(key, item);
+        }
+      }
+      if (mergedMap.size > 0) {
+        setSalespersons(Array.from(mergedMap.values()));
       }
     };
 
@@ -97,84 +173,219 @@ export default function ProfileScreen() {
   const [newSpName, setNewSpName] = useState('');
   const [newSpEmail, setNewSpEmail] = useState('');
   const [newSpMobile, setNewSpMobile] = useState('');
+  const [newSpPassword, setNewSpPassword] = useState('');
+  const [isCreatingSp, setIsCreatingSp] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    name: string;
+    mobile: string;
+    username: string;
+    password: string;
+    pin: string;
+    smsMessage: string;
+  } | null>(null);
 
   const handleAddSalesperson = async () => {
-    if (!newSpName.trim() || !newSpEmail.trim() || !newSpMobile.trim()) {
-      Alert.alert('Required Fields', 'Please enter Name, Email, and Mobile number.');
+    const cleanName = newSpName.trim();
+    const cleanEmail = newSpEmail.trim().toLowerCase();
+    const mobileDigits = newSpMobile.replace(/\D/g, '').slice(-10);
+
+    if (!cleanName || mobileDigits.length < 10) {
+      Alert.alert(
+        'Required Fields',
+        'Please enter Full Name and a valid 10-digit Mobile Number to send Login ID & Password via SMS.'
+      );
       return;
     }
 
+    const baseSlug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 8) || 'agent';
+    let generatedUsername = `${baseSlug}${mobileDigits.slice(-4)}`;
+    let generatedPassword =
+      newSpPassword.trim().length >= 4
+        ? newSpPassword.trim()
+        : `Shri@${mobileDigits.slice(-4)}`;
+    let generatedPin = `${Math.floor(1000 + Math.random() * 9000)}`;
+    let createdId = `sp_${Date.now()}`;
+    let smsMessage = buildSalespersonSms(
+      cleanName,
+      generatedUsername,
+      generatedPassword,
+      generatedPin
+    );
+
+    setIsCreatingSp(true);
     try {
-      const res = await api.post<any>('/users/salespersons', {
-        fullName: newSpName.trim(),
-        email: newSpEmail.trim().toLowerCase(),
-        mobile: newSpMobile.trim(),
+      if (api.isAuthenticated()) {
+        try {
+          const res = await api.post<any>('/users/salespersons', {
+            fullName: cleanName,
+            email: cleanEmail || undefined,
+            mobile: mobileDigits,
+            password: newSpPassword.trim() || undefined,
+          });
+          if (res?.success && res?.data) {
+            createdId = res.data.user?.id || createdId;
+            generatedUsername = res.data.credentials?.username || res.data.user?.username || generatedUsername;
+            generatedPassword = res.data.credentials?.password || generatedPassword;
+            generatedPin = res.data.credentials?.pin || generatedPin;
+            smsMessage = res.data.smsMessage || buildSalespersonSms(cleanName, generatedUsername, generatedPassword, generatedPin);
+          }
+        } catch (apiErr: any) {
+          const msg = String(apiErr?.message || '').toLowerCase();
+          // Surface genuine conflict errors from server, otherwise save locally for standalone mode
+          if (msg.includes('already exists') || msg.includes('duplicate')) {
+            Alert.alert('Duplicate Account', apiErr.message);
+            setIsCreatingSp(false);
+            return;
+          }
+          console.warn('Offline/local salesperson fallback:', apiErr?.message);
+        }
+      }
+
+      // Ensure unique username if duplicated locally
+      if (salespersons.some((s) => s.username.toLowerCase() === generatedUsername.toLowerCase())) {
+        generatedUsername = `${baseSlug}${Math.floor(100 + Math.random() * 900)}`;
+        smsMessage = buildSalespersonSms(cleanName, generatedUsername, generatedPassword, generatedPin);
+      }
+
+      await registerLocalSalesperson({
+        id: createdId,
+        username: generatedUsername,
+        password: generatedPassword,
+        pin: generatedPin,
+        fullName: cleanName,
+        email: cleanEmail,
+        mobile: mobileDigits,
+        isActive: true,
+        createdAt: new Date().toISOString(),
       });
 
-      const newSp = {
-        id: res?.data?.user?.id || `${Date.now()}`,
-        name: newSpName.trim(),
-        email: newSpEmail.trim().toLowerCase(),
-        mobile: newSpMobile.trim(),
+      const newSp: SalespersonRow = {
+        id: createdId,
+        username: generatedUsername,
+        name: cleanName,
+        email: cleanEmail,
+        mobile: mobileDigits,
         isActive: true,
+        password: generatedPassword,
+        pin: generatedPin,
       };
 
-      setSalespersons([newSp, ...salespersons]);
+      setSalespersons((prev) => [newSp, ...prev]);
       setShowAddModal(false);
-
-      const msg = `Salesperson ${newSp.name} created.\n\nEmail invitation sent to ${newSp.email} with Google Play Store link and secure activation token.`;
-      Alert.alert('Invitation Dispatched', msg);
-
       setNewSpName('');
       setNewSpEmail('');
       setNewSpMobile('');
-    } catch (err: any) {
-      Alert.alert('Error', err.message || 'Could not create salesperson');
+      setNewSpPassword('');
+
+      setCreatedCredentials({
+        name: cleanName,
+        mobile: mobileDigits,
+        username: generatedUsername,
+        password: generatedPassword,
+        pin: generatedPin,
+        smsMessage,
+      });
+
+      // Immediately open native Normal SMS app pre-filled with ID & Password
+      await launchNormalSms(mobileDigits, smsMessage);
+    } finally {
+      setIsCreatingSp(false);
     }
   };
 
   const handleToggleSalesperson = async (id: string) => {
+    const target = salespersons.find((s) => s.id === id);
+    if (!target) return;
+    const nextActive = !target.isActive;
+
     try {
-      await api.patch(`/users/salespersons/${id}/toggle`);
+      if (api.isAuthenticated() && !id.startsWith('sp_') && id.length > 5) {
+        await api.patch(`/users/salespersons/${id}/status`, { isActive: nextActive }).catch(() => null);
+      }
+      await updateLocalSalespersonStatus(id, nextActive);
+
       setSalespersons((prev) =>
-        prev.map((s) => {
-          if (s.id === id) {
-            const updated = !s.isActive;
-            Alert.alert(
-              updated ? 'Account Activated' : 'Account Deactivated',
-              `Salesperson ${s.name} is now ${updated ? 'ACTIVE. They can log in.' : 'DEACTIVATED. Login access revoked.'}`
-            );
-            return { ...s, isActive: updated };
-          }
-          return s;
-        })
+        prev.map((s) => (s.id === id ? { ...s, isActive: nextActive } : s))
+      );
+      Alert.alert(
+        nextActive ? 'Account Activated' : 'Account Deactivated',
+        `Salesperson ${target.name} (${target.username}) is now ${nextActive ? 'ACTIVE. They can log in.' : 'DEACTIVATED. Login access revoked.'}`
       );
     } catch (err: any) {
-      Alert.alert('Error', err.message || 'Toggle failed');
+      Alert.alert('Error', err.message || 'Could not update salesperson status');
     }
   };
 
-  const handleResetPassword = async (id: string, name: string, email: string) => {
-    try {
-      await api.post(`/users/salespersons/${id}/reset-password`);
+  const handleResetPassword = async (sp: SalespersonRow) => {
+    let newPassword = `Shri@${Math.floor(1000 + Math.random() * 9000)}`;
+    let newPin = `${Math.floor(1000 + Math.random() * 9000)}`;
+    let smsMessage = buildSalespersonSms(sp.name, sp.username, newPassword, newPin);
+
+    if (api.isAuthenticated() && !sp.id.startsWith('sp_') && sp.id.length > 5) {
+      try {
+        const res = await api.post<any>(`/users/salespersons/${sp.id}/reset-password`, {});
+        if (res?.success && res?.data?.credentials) {
+          newPassword = res.data.credentials.password || newPassword;
+          newPin = res.data.credentials.pin || newPin;
+          smsMessage = res.data.smsMessage || buildSalespersonSms(sp.name, sp.username, newPassword, newPin);
+        }
+      } catch (err) {
+        console.warn('Reset password fallback to local:', err);
+      }
+    }
+
+    await updateLocalSalespersonPassword(sp.id, newPassword, newPin);
+    setSalespersons((prev) =>
+      prev.map((item) =>
+        item.id === sp.id ? { ...item, password: newPassword, pin: newPin } : item
+      )
+    );
+
+    setCreatedCredentials({
+      name: sp.name,
+      mobile: sp.mobile,
+      username: sp.username,
+      password: newPassword,
+      pin: newPin,
+      smsMessage,
+    });
+    await launchNormalSms(sp.mobile, smsMessage);
+  };
+
+  const handleSendExistingSms = async (sp: SalespersonRow) => {
+    if (sp.password) {
+      const msg = buildSalespersonSms(sp.name, sp.username, sp.password, sp.pin);
+      const opened = await launchNormalSms(sp.mobile, msg);
+      if (!opened) {
+        setCreatedCredentials({
+          name: sp.name,
+          mobile: sp.mobile,
+          username: sp.username,
+          password: sp.password,
+          pin: sp.pin || '----',
+          smsMessage: msg,
+        });
+      }
+    } else {
       Alert.alert(
-        'Reset Instructions Sent',
-        `A secure password reset link has been dispatched to ${name} (${email}).`
-      );
-    } catch {
-      Alert.alert(
-        'Reset Instructions Sent',
-        `A secure password reset link has been dispatched to ${name} (${email}).`
+        'Reset & Send SMS?',
+        `Password for ${sp.name} (${sp.username}) is encrypted. Generate a fresh password & PIN and send via Normal SMS?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Reset & Send SMS', onPress: () => handleResetPassword(sp) },
+        ]
       );
     }
   };
 
-  const handleLanguageChange = (newLang: SupportedLanguage) => {
-    setLanguage(newLang);
-    setLang(newLang);
+  const handleLanguageChange = async (newLang: SupportedLanguage) => {
+    await setAppLanguage(newLang);
     Alert.alert(
-      'Language Updated',
-      newLang === 'ta' ? 'தமிழ் மொழி தேர்ந்தெடுக்கப்பட்டது' : 'English language selected'
+      t('profile.langUpdatedTitle'),
+      newLang === 'ta' ? t('profile.langUpdatedTa') : t('profile.langUpdatedEn')
     );
   };
 
@@ -184,16 +395,16 @@ export default function ProfileScreen() {
   };
 
   const themeOptions: Array<{ key: ThemeMode; label: string; icon: keyof typeof Ionicons.glyphMap }> = [
-    { key: 'system', label: 'System', icon: 'phone-portrait-outline' },
-    { key: 'light', label: 'Light', icon: 'sunny-outline' },
-    { key: 'dark', label: 'Dark', icon: 'moon-outline' },
+    { key: 'system', label: t('profile.themeSystem'), icon: 'phone-portrait-outline' },
+    { key: 'light', label: t('profile.themeLight'), icon: 'sunny-outline' },
+    { key: 'dark', label: t('profile.themeDark'), icon: 'moon-outline' },
   ];
 
   return (
     <View style={[styles.safeArea, { backgroundColor: colors.bg }]}>
       <Header
-        title="Staff & Settings"
-        subtitle="Staff Configuration, Preferences & System"
+        title={t('profile.title')}
+        subtitle={t('profile.subtitle')}
         onBack={() => {
           if (router.canGoBack()) {
             router.back();
@@ -226,10 +437,10 @@ export default function ProfileScreen() {
             {user?.fullName || user?.username || 'Executive Account'}
           </Text>
           <Text style={[styles.userRole, { color: colors.textSecondary }]}>
-            {user?.role || 'Field Staff'} • Shri Amudha Small Finance
+            {user?.role ? t(`roles.${user.role}`) : t('roles.SALESPERSON')} • {t('app.name')}
           </Text>
           <Badge
-            label={user?.branch?.name || 'Main Branch - Coimbatore'}
+            label={user?.branch?.name || t('profile.mainBranch')}
             variant="primary"
             style={{ marginTop: spacing[3] }}
           />
@@ -237,7 +448,7 @@ export default function ProfileScreen() {
 
         {/* Theme & Appearance Selector */}
         <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
-          APPEARANCE & THEME
+          {t('profile.appearanceSection')}
         </Text>
         <Card style={styles.insetCard}>
           <View style={[styles.segmentedControl, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#E5E5EA' }]}>
@@ -281,14 +492,14 @@ export default function ProfileScreen() {
           </View>
           <Text style={[styles.themeHelper, { color: colors.textSecondary }]}>
             {mode === 'system'
-              ? `Dynamic device synchronization enabled (${isDark ? 'Dark Mode Active' : 'Light Mode Active'})`
-              : `Active Theme: ${mode.toUpperCase()}`}
+              ? `${t('profile.themeSyncHelper')} (${isDark ? t('profile.darkActive') : t('profile.lightActive')})`
+              : `${t('profile.activeTheme')}: ${mode.toUpperCase()}`}
           </Text>
         </Card>
 
         {/* Security & Permissions Status - iOS Inset Grouped */}
         <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
-          SECURITY & PERMISSIONS
+          {t('profile.securitySection')}
         </Text>
         <Card style={styles.insetCard}>
           <View style={[styles.infoRow, { borderBottomColor: colors.separator }]}>
@@ -296,9 +507,9 @@ export default function ProfileScreen() {
               <View style={[styles.settingIconBox, { backgroundColor: colors.primarySoft }]}>
                 <Ionicons name="key" size={17} color={colors.primary} />
               </View>
-              <Text style={[styles.infoLabel, { color: colors.charcoal }]}>Active Permissions</Text>
+              <Text style={[styles.infoLabel, { color: colors.charcoal }]}>{t('profile.activePermissions')}</Text>
             </View>
-            <Text style={[styles.infoValue, { color: colors.charcoal }]}>{permissions.length} actions granted</Text>
+            <Text style={[styles.infoValue, { color: colors.charcoal }]}>{permissions.length} {t('profile.actionsGranted')}</Text>
           </View>
 
           <View style={[styles.infoRow, { borderBottomColor: colors.separator }]}>
@@ -306,7 +517,7 @@ export default function ProfileScreen() {
               <View style={[styles.settingIconBox, { backgroundColor: colors.primarySoft }]}>
                 <Ionicons name="shield-checkmark" size={17} color={colors.primary} />
               </View>
-              <Text style={[styles.infoLabel, { color: colors.charcoal }]}>Security Version</Text>
+              <Text style={[styles.infoLabel, { color: colors.charcoal }]}>{t('profile.securityVersion')}</Text>
             </View>
             <Text style={[styles.infoValue, { color: colors.charcoal }]}>v{user?.permissionsVersion || 1}.0</Text>
           </View>
@@ -317,7 +528,7 @@ export default function ProfileScreen() {
                 <View style={[styles.settingIconBox, { backgroundColor: colors.warningSoft }]}>
                   <Ionicons name="lock-closed" size={17} color={colors.warning} />
                 </View>
-                <Text style={[styles.infoLabel, { color: colors.charcoal }]}>Restriction Preset</Text>
+                <Text style={[styles.infoLabel, { color: colors.charcoal }]}>{t('profile.restrictionPreset')}</Text>
               </View>
               <Badge label={restrictions.presetName} variant="danger" />
             </View>
@@ -327,9 +538,9 @@ export default function ProfileScreen() {
                 <View style={[styles.settingIconBox, { backgroundColor: colors.successSoft }]}>
                   <Ionicons name="checkmark-circle" size={17} color={colors.success} />
                 </View>
-                <Text style={[styles.infoLabel, { color: colors.charcoal }]}>Access Status</Text>
+                <Text style={[styles.infoLabel, { color: colors.charcoal }]}>{t('profile.accessStatus')}</Text>
               </View>
-              <Badge label="Full Unrestricted" variant="success" />
+              <Badge label={t('profile.fullUnrestricted')} variant="success" />
             </View>
           )}
 
@@ -339,9 +550,9 @@ export default function ProfileScreen() {
                 <Ionicons name="finger-print" size={17} color="#D4AF37" />
               </View>
               <View>
-                <Text style={[styles.infoLabel, { color: colors.charcoal }]}>Biometric Sign In</Text>
+                <Text style={[styles.infoLabel, { color: colors.charcoal }]}>{t('profile.biometricSignIn')}</Text>
                 <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 1 }}>
-                  Fingerprint & FaceID access
+                  {t('profile.biometricSignInSub')}
                 </Text>
               </View>
             </View>
@@ -356,7 +567,7 @@ export default function ProfileScreen() {
 
         {/* Language Selector */}
         <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
-          LANGUAGE / மொழி
+          {t('profile.languageSection')}
         </Text>
         <Card style={styles.insetCard}>
           <View style={[styles.segmentedControl, { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#E5E5EA' }]}>
@@ -417,23 +628,23 @@ export default function ProfileScreen() {
           <View>
             <View style={styles.adminTitleRow}>
               <Text style={[styles.sectionTitle, { color: colors.textSecondary, marginTop: 0, marginBottom: 0 }]}>
-                SALESPERSON CONFIGURATION & ACCESS
+                {t('profile.salespersonSection')}
               </Text>
-              <Badge label="Super Admin Only" variant="primary" />
+              <Badge label={t('profile.superAdminOnly')} variant="primary" />
             </View>
 
             <Card style={styles.insetCard}>
               <View style={styles.capacityHeaderRow}>
                 <View>
                   <Text style={[styles.capacityTitle, { color: colors.charcoal }]}>
-                    Field Agent Capacity
+                    {t('profile.fieldAgentCapacity')}
                   </Text>
                   <Text style={[styles.capacitySub, { color: colors.textSecondary }]}>
-                    Manage credentials, status toggles, and invites
+                    {t('profile.fieldAgentCapacitySub')}
                   </Text>
                 </View>
                 <Badge
-                  label={`${salespersons.filter(s => s.isActive).length} Active`}
+                  label={`${salespersons.filter(s => s.isActive).length} ${t('profile.activeCount')}`}
                   variant="success"
                 />
               </View>
@@ -465,11 +676,11 @@ export default function ProfileScreen() {
                         {sp.name}
                       </Text>
                       <Text style={[styles.spEmail, { color: colors.textSecondary }]}>
-                        {sp.email} • {sp.mobile}
+                        ID: {sp.username} • {sp.mobile}{sp.email ? ` • ${sp.email}` : ''}
                       </Text>
                     </View>
                     <Badge
-                      label={sp.isActive ? 'Active' : 'Disabled'}
+                      label={sp.isActive ? t('profile.statusActive') : t('profile.statusDisabled')}
                       variant={sp.isActive ? 'success' : 'warning'}
                     />
                   </View>
@@ -498,12 +709,12 @@ export default function ProfileScreen() {
                           { color: sp.isActive ? colors.error : colors.success },
                         ]}
                       >
-                        {sp.isActive ? 'Deactivate' : 'Activate'}
+                        {sp.isActive ? t('profile.deactivate') : t('profile.activate')}
                       </Text>
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      onPress={() => handleResetPassword(sp.id, sp.name, sp.email)}
+                      onPress={() => handleResetPassword(sp)}
                       style={[
                         styles.spActionPill,
                         { backgroundColor: isDark ? 'rgba(255,255,255,0.08)' : '#F2F2F7' },
@@ -512,7 +723,21 @@ export default function ProfileScreen() {
                     >
                       <Ionicons name="refresh-outline" size={14} color={colors.textSecondary} />
                       <Text style={[styles.spActionPillText, { color: colors.charcoal }]}>
-                        Reset PIN
+                        {t('profile.resetPin')}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => handleSendExistingSms(sp)}
+                      style={[
+                        styles.spActionPill,
+                        { backgroundColor: isDark ? 'rgba(0,122,255,0.16)' : '#E0F2FE' },
+                      ]}
+                      activeOpacity={0.7}
+                    >
+                      <Ionicons name="chatbubble-ellipses-outline" size={14} color={colors.primary} />
+                      <Text style={[styles.spActionPillText, { color: colors.primary }]}>
+                        {t('profile.smsBtn')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -520,7 +745,7 @@ export default function ProfileScreen() {
               ))}
 
               <Button
-                title="+ Add New Salesperson"
+                title={t('profile.addSalespersonBtn')}
                 variant="secondary"
                 size="sm"
                 onPress={() => setShowAddModal(true)}
@@ -532,7 +757,7 @@ export default function ProfileScreen() {
 
         {/* Legal & Compliance Section */}
         <Text style={[styles.sectionTitle, { color: colors.textSecondary }]}>
-          LEGAL & COMPLIANCE (தனியுரிமை & சட்டம்)
+          {t('profile.legalSection')}
         </Text>
         <Card>
           <TouchableOpacity
@@ -545,10 +770,10 @@ export default function ProfileScreen() {
             </View>
             <View style={{ flex: 1, paddingLeft: 10 }}>
               <Text style={[styles.menuTitle, { color: colors.charcoal }]}>
-                Privacy Policy (தனியுரிமைக் கொள்கை)
+                {t('profile.privacyTitle')}
               </Text>
               <Text style={[styles.menuSub, { color: colors.textSecondary }]}>
-                DPDP Act 2023 & 256-Bit Encrypted Biometrics
+                {t('profile.privacySub')}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
@@ -564,10 +789,10 @@ export default function ProfileScreen() {
             </View>
             <View style={{ flex: 1, paddingLeft: 10 }}>
               <Text style={[styles.menuTitle, { color: colors.charcoal }]}>
-                Terms & Lending Conditions
+                {t('profile.termsTitle')}
               </Text>
               <Text style={[styles.menuSub, { color: colors.textSecondary }]}>
-                Repayment APR, Grace Periods & Overdue Late Fees
+                {t('profile.termsSub')}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.textSecondary} />
@@ -577,14 +802,14 @@ export default function ProfileScreen() {
         {/* App Version Info */}
         <View style={{ alignItems: 'center', marginTop: spacing[4], marginBottom: spacing[2] }}>
           <Text style={{ fontSize: 11.5, color: colors.textSecondary, fontWeight: '500' }}>
-            Shri Amudha Small Finance Platform • v2.4.0 (Enterprise)
+            {t('profile.platformVersion')}
           </Text>
         </View>
 
         {/* Logout Section */}
         <View style={{ marginTop: spacing[3], marginBottom: spacing[4] }}>
           <Button
-            title="Sign Out of Account"
+            title={t('profile.signOut')}
             variant="destructive"
             icon={<Ionicons name="log-out-outline" size={17} color={colors.error} />}
             onPress={handleLogout}
@@ -607,7 +832,7 @@ export default function ProfileScreen() {
 
               <View style={[styles.modalHeader, { borderBottomColor: colors.separator }]}>
                 <Text style={[styles.modalTitle, { color: colors.charcoal }]}>
-                  Add New Salesperson
+                  {t('profile.modalAddSpTitle')}
                 </Text>
                 <TouchableOpacity
                   onPress={() => setShowAddModal(false)}
@@ -618,18 +843,18 @@ export default function ProfileScreen() {
               </View>
 
               <Text style={[styles.modalHelper, { color: colors.textSecondary }]}>
-                An official invitation will be sent via email with the Google Play Store app link and secure password activation instructions.
+                {t('profile.modalAddSpHelper')}
               </Text>
 
               <Input
-                label="Full Name"
+                label={t('profile.fullNameLabel')}
                 placeholder="e.g. Anandhan Muthusamy"
                 value={newSpName}
                 onChangeText={setNewSpName}
               />
 
               <Input
-                label="Official Email ID"
+                label={t('profile.emailIdLabel')}
                 placeholder="e.g. anandhan@shriamudha.com"
                 value={newSpEmail}
                 onChangeText={setNewSpEmail}
@@ -638,27 +863,130 @@ export default function ProfileScreen() {
               />
 
               <Input
-                label="Mobile Number (Primary)"
-                placeholder="e.g. 98421-XXXXX"
+                label={t('profile.mobileLabel')}
+                placeholder="e.g. 9842100011"
                 value={newSpMobile}
                 onChangeText={setNewSpMobile}
                 keyboardType="phone-pad"
               />
 
+              <Input
+                label={t('profile.initialPasswordLabel')}
+                placeholder="e.g. Shri@1234 (auto-generated if blank)"
+                value={newSpPassword}
+                onChangeText={setNewSpPassword}
+                autoCapitalize="none"
+              />
+
               <View style={styles.modalBtnRow}>
                 <Button
-                  title="Cancel"
+                  title={t('actions.cancel')}
                   variant="outline"
                   onPress={() => setShowAddModal(false)}
                   style={{ flex: 1 }}
                 />
                 <Button
-                  title="Create & Invite"
+                  title={t('profile.createInviteBtn')}
                   variant="primary"
                   onPress={handleAddSalesperson}
+                  loading={isCreatingSp}
                   style={{ flex: 1 }}
                 />
               </View>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Salesperson Credentials + Normal SMS Modal */}
+        <Modal
+          visible={!!createdCredentials}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setCreatedCredentials(null)}
+        >
+          <View style={styles.modalOverlay}>
+            <View
+              style={[
+                styles.modalCard,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
+              <View style={styles.grabberTrack}>
+                <View style={[styles.grabberBar, { backgroundColor: colors.border }]} />
+              </View>
+              <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+                <Text style={[styles.modalTitle, { color: colors.charcoal }]}>
+                  {t('profile.credentialsReadyTitle')}
+                </Text>
+                <TouchableOpacity
+                  onPress={() => setCreatedCredentials(null)}
+                  style={[styles.modalCloseBtn, { backgroundColor: colors.background }]}
+                >
+                  <Ionicons name="close" size={18} color={colors.charcoal} />
+                </TouchableOpacity>
+              </View>
+
+              {createdCredentials && (
+                <>
+                  <Text style={[styles.modalHelper, { color: colors.textSecondary }]}>
+                    {t('profile.credentialsReadyDesc')}
+                  </Text>
+
+                  <View
+                    style={{
+                      backgroundColor: isDark ? 'rgba(0,122,255,0.12)' : '#F0F9FF',
+                      borderColor: colors.primary + '40',
+                      borderWidth: 1,
+                      borderRadius: radii.lg,
+                      padding: spacing[4],
+                      gap: 10,
+                      marginBottom: spacing[3],
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                        {t('profile.loginIdLabel')}
+                      </Text>
+                      <Text style={{ fontSize: 15, fontWeight: '800', color: colors.charcoal }}>
+                        {createdCredentials.username}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                        {t('profile.passwordLabel')}
+                      </Text>
+                      <Text style={{ fontSize: 15, fontWeight: '800', color: colors.primary }}>
+                        {createdCredentials.password}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                        {t('profile.pinLabel')}
+                      </Text>
+                      <Text style={{ fontSize: 15, fontWeight: '800', color: colors.charcoal }}>
+                        {createdCredentials.pin}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.modalBtnRow}>
+                    <Button
+                      title={t('actions.confirm')}
+                      variant="outline"
+                      onPress={() => setCreatedCredentials(null)}
+                      style={{ flex: 1 }}
+                    />
+                    <Button
+                      title={t('profile.sendNormalSmsBtn')}
+                      variant="primary"
+                      onPress={() =>
+                        launchNormalSms(createdCredentials.mobile, createdCredentials.smsMessage)
+                      }
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                </>
+              )}
             </View>
           </View>
         </Modal>

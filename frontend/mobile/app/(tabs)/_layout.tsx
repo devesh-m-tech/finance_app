@@ -4,6 +4,7 @@ import { Text, View, StyleSheet, Platform, Animated, Pressable } from 'react-nat
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../features/theme/ThemeContext';
+import { useLanguage } from '../../features/i18n/LanguageContext';
 
 // Vector icons with web SVG fallback
 function HomeIcon({ focused, color }: { focused: boolean; color: string }) {
@@ -305,6 +306,7 @@ function CustomTabItem({ focused, title, renderIcon }: CustomTabItemProps) {
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
+  const { t } = useLanguage();
 
   const tabHeight = Platform.OS === 'web' ? 70 : Math.max(68, 54 + (insets.bottom || 10));
   const bottomPadding = Platform.OS === 'web' ? 10 : Math.max(8, (insets.bottom || 8));
@@ -331,11 +333,11 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Home',
+          title: t('nav.home'),
           tabBarIcon: ({ focused }) => (
             <CustomTabItem
               focused={focused}
-              title="Home"
+              title={t('nav.home')}
               renderIcon={(props) => <HomeIcon {...props} />}
             />
           ),
@@ -345,11 +347,11 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="customers"
         options={{
-          title: 'Clients',
+          title: t('nav.customers'),
           tabBarIcon: ({ focused }) => (
             <CustomTabItem
               focused={focused}
-              title="Clients"
+              title={t('nav.customers')}
               renderIcon={(props) => <ClientsIcon {...props} />}
             />
           ),
@@ -359,11 +361,11 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="collect"
         options={{
-          title: 'Collect',
+          title: t('nav.collections'),
           tabBarIcon: ({ focused }) => (
             <CustomTabItem
               focused={focused}
-              title="Collect"
+              title={t('nav.collections')}
               renderIcon={(props) => <CollectIcon {...props} />}
             />
           ),
@@ -373,11 +375,11 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="receipts"
         options={{
-          title: 'Bills',
+          title: t('nav.receipts'),
           tabBarIcon: ({ focused }) => (
             <CustomTabItem
               focused={focused}
-              title="Bills"
+              title={t('nav.receipts')}
               renderIcon={(props) => <ReceiptsIcon {...props} />}
             />
           ),
@@ -388,11 +390,11 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="two"
         options={{
-          title: 'Audit',
+          title: t('nav.reports'),
           tabBarIcon: ({ focused }) => (
             <CustomTabItem
               focused={focused}
-              title="Audit"
+              title={t('nav.reports')}
               renderIcon={(props) => <ReportsIcon {...props} />}
             />
           ),
